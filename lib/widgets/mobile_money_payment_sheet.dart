@@ -2,7 +2,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../services/session.dart';
 import '../services/ride_payment_service.dart';
-import '../theme/app_colors.dart';
+
+/// Couleurs du parcours course (maquettes 11 à 16).
+const _accent = Color(0xFFFF8A00);
+const _ink = Color(0xFF452800);
+const _inkSoft = Color(0xFF8C4A00);
+const _cream = Color(0xFFFFE9D6);
 
 enum PaymentMethodType {
   airtelMoney,
@@ -10,7 +15,8 @@ enum PaymentMethodType {
   cash,
 }
 
-/// Feuille de règlement d'une course : Airtel Money / Moov Money (PawaPay) ou espèces.
+/// Feuille de règlement d'une course : Airtel Money / Moov Money (PawaPay),
+/// et espèces si [allowCash]. Renvoie true quand le paiement est confirmé.
 Future<bool?> showMobileMoneyPaymentSheet({
   required BuildContext context,
   required String rideId,
@@ -18,18 +24,20 @@ Future<bool?> showMobileMoneyPaymentSheet({
   required String departureAddress,
   required String destinationAddress,
   String? defaultPhone,
+  bool allowCash = true,
 }) {
   return showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
-    barrierColor: Colors.black.withOpacity(0.55),
+    barrierColor: Colors.black.withValues(alpha: 0.55),
     builder: (_) => MobileMoneyPaymentSheet(
       rideId: rideId,
       amount: amount,
       departureAddress: departureAddress,
       destinationAddress: destinationAddress,
       defaultPhone: defaultPhone,
+      allowCash: allowCash,
     ),
   );
 }
@@ -41,6 +49,9 @@ class MobileMoneyPaymentSheet extends StatefulWidget {
   final String destinationAddress;
   final String? defaultPhone;
 
+  /// Propose aussi le règlement en espèces.
+  final bool allowCash;
+
   const MobileMoneyPaymentSheet({
     super.key,
     required this.rideId,
@@ -48,6 +59,7 @@ class MobileMoneyPaymentSheet extends StatefulWidget {
     required this.departureAddress,
     required this.destinationAddress,
     this.defaultPhone,
+    this.allowCash = true,
   });
 
   @override
@@ -279,13 +291,13 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
               style: TextStyle(
                 fontSize: 20,
                 fontWeight: FontWeight.w800,
-                color: AppColors.background,
+                color: _ink,
               ),
             ),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               decoration: BoxDecoration(
-                color: AppColors.primary.withOpacity(0.12),
+                color: _accent.withValues(alpha: 0.12),
                 borderRadius: BorderRadius.circular(12),
               ),
               child: const Text(
@@ -293,7 +305,7 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
                 style: TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w700,
-                  color: AppColors.primary,
+                  color: _accent,
                 ),
               ),
             ),
@@ -311,7 +323,7 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
           width: double.infinity,
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: const Color(0xFFF8F9FA),
+            color: _cream,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: Colors.grey.shade200),
           ),
@@ -335,7 +347,7 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
                     style: const TextStyle(
                       fontSize: 26,
                       fontWeight: FontWeight.w900,
-                      color: AppColors.primary,
+                      color: _accent,
                     ),
                   ),
                 ],
@@ -343,7 +355,7 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
               const Icon(
                 Icons.account_balance_wallet_rounded,
                 size: 36,
-                color: AppColors.primary,
+                color: _accent,
               ),
             ],
           ),
@@ -355,7 +367,7 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
           style: TextStyle(
             fontSize: 15,
             fontWeight: FontWeight.w700,
-            color: AppColors.background,
+            color: _ink,
           ),
         ),
         const SizedBox(height: 12),
@@ -376,14 +388,16 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
           icon: Icons.phone_android_rounded,
           color: Colors.blue.shade800,
         ),
-        const SizedBox(height: 8),
-        _buildMethodOption(
-          type: PaymentMethodType.cash,
-          title: 'Espèces (Cash)',
-          subtitle: 'Payer directement au chauffeur',
-          icon: Icons.payments_rounded,
-          color: Colors.green.shade700,
-        ),
+        if (widget.allowCash) ...[
+          const SizedBox(height: 8),
+          _buildMethodOption(
+            type: PaymentMethodType.cash,
+            title: 'Espèces (Cash)',
+            subtitle: 'Payer directement au chauffeur',
+            icon: Icons.payments_rounded,
+            color: Colors.green.shade700,
+          ),
+        ],
 
         const SizedBox(height: 18),
 
@@ -394,7 +408,7 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w600,
-              color: AppColors.background,
+              color: _ink,
             ),
           ),
           const SizedBox(height: 8),
@@ -412,7 +426,7 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
                   style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w700,
-                    color: AppColors.background,
+                    color: _ink,
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -472,7 +486,7 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
           child: ElevatedButton(
             onPressed: _isLoading ? null : _handlePayment,
             style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary,
+              backgroundColor: _accent,
               foregroundColor: Colors.white,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(16),
@@ -513,10 +527,10 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         decoration: BoxDecoration(
-          color: isSelected ? AppColors.primary.withOpacity(0.06) : Colors.white,
+          color: isSelected ? _accent.withValues(alpha: 0.06) : Colors.white,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
-            color: isSelected ? AppColors.primary : Colors.grey.shade300,
+            color: isSelected ? _accent : Colors.grey.shade300,
             width: isSelected ? 2 : 1,
           ),
         ),
@@ -525,7 +539,7 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
             Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: color.withOpacity(0.12),
+                color: color.withValues(alpha: 0.12),
                 shape: BoxShape.circle,
               ),
               child: Icon(icon, color: color, size: 20),
@@ -540,7 +554,7 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
                     style: TextStyle(
                       fontSize: 14,
                       fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
-                      color: AppColors.background,
+                      color: _ink,
                     ),
                   ),
                   Text(
@@ -550,13 +564,19 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
                 ],
               ),
             ),
-            Radio<PaymentMethodType>(
-              value: type,
-              groupValue: _selectedMethod,
-              activeColor: AppColors.primary,
-              onChanged: (val) {
-                if (val != null) setState(() => _selectedMethod = val);
-              },
+            Container(
+              width: 22,
+              height: 22,
+              decoration: BoxDecoration(
+                color: isSelected ? _inkSoft : Colors.transparent,
+                shape: BoxShape.circle,
+                border: isSelected
+                    ? null
+                    : Border.all(color: Colors.grey.shade400, width: 2),
+              ),
+              child: isSelected
+                  ? const Icon(Icons.check_rounded, color: Colors.white, size: 15)
+                  : null,
             ),
           ],
         ),
@@ -576,14 +596,14 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
               height: 80,
               child: CircularProgressIndicator(
                 strokeWidth: 4,
-                valueColor: const AlwaysStoppedAnimation(AppColors.primary),
-                backgroundColor: AppColors.primary.withOpacity(0.15),
+                valueColor: const AlwaysStoppedAnimation(_accent),
+                backgroundColor: _accent.withValues(alpha: 0.15),
               ),
             ),
             const Icon(
               Icons.phone_iphone_rounded,
               size: 40,
-              color: AppColors.primary,
+              color: _accent,
             ),
           ],
         ),
@@ -594,7 +614,7 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
           style: TextStyle(
             fontSize: 18,
             fontWeight: FontWeight.w800,
-            color: AppColors.background,
+            color: _ink,
           ),
         ),
         const SizedBox(height: 10),
@@ -666,7 +686,7 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
           style: TextStyle(
             fontSize: 22,
             fontWeight: FontWeight.w900,
-            color: AppColors.background,
+            color: _ink,
           ),
         ),
         const SizedBox(height: 8),

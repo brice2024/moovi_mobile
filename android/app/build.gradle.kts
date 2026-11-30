@@ -4,6 +4,8 @@ import java.util.Properties
 plugins {
     id("com.android.application")
     // START: FlutterFire Configuration
+    // Notifications push (Firebase Cloud Messaging) uniquement.
+    id("com.google.gms.google-services")
     // END: FlutterFire Configuration
     id("kotlin-android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -19,7 +21,7 @@ if (keystorePropertiesFile.exists()) {
 // Clé du SDK Google Maps natif : jamais écrite en dur dans le dépôt.
 // Ordre de recherche : variable d'environnement MAPS_API_KEY,
 // android/local.properties (MAPS_API_KEY=...), puis GOOGLE_MAPS_MOBILE_API_KEY
-// dans le fichier .env de l'API Moovi (../api/.env à côté de l'application).
+// dans le fichier .env de l'API Moovi (../moovi_mobile-api/.env à côté de l'application).
 fun resolveMapsApiKey(): String {
     System.getenv("MAPS_API_KEY")?.takeIf { it.isNotBlank() }?.let { return it }
     val localProps = rootProject.file("local.properties")
@@ -28,7 +30,7 @@ fun resolveMapsApiKey(): String {
         FileInputStream(localProps).use { props.load(it) }
         props.getProperty("MAPS_API_KEY")?.takeIf { it.isNotBlank() }?.let { return it }
     }
-    val apiEnv = rootProject.file("../../api/.env")
+    val apiEnv = rootProject.file("../../moovi_mobile-api/.env")
     if (apiEnv.exists()) {
         apiEnv.readLines()
             .map { it.trim() }
@@ -55,10 +57,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
         // Requis par flutter_local_notifications.
         isCoreLibraryDesugaringEnabled = true
-    }
-
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_17.toString()
     }
 
     defaultConfig {
@@ -88,6 +86,12 @@ android {
                 signingConfigs.getByName("debug")
             }
         }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
 }
 

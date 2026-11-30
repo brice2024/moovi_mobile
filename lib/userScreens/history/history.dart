@@ -1,8 +1,17 @@
 import 'package:flutter/material.dart';
+import 'package:moovi/driversScreens/wallet/moovi_format.dart';
+import 'package:moovi/widgets/moovi_scaffold.dart';
+
 import '../../services/api_client.dart';
 import '../../services/realtime_service.dart';
-import '../../theme/app_colors.dart';
+import '../../widgets/UserbottomNavBar.dart';
+import '../settings/settings_widgets.dart';
 
+const _green = Color(0xFF1FA45B);
+const _red = Color(0xFFC62828);
+
+/// Onglet « HISTORIQUE » : courses du passager (`GET /api/users/me/rides`),
+/// actualisées en temps réel.
 class HistoryPage extends StatefulWidget {
   const HistoryPage({super.key});
 
@@ -11,255 +20,295 @@ class HistoryPage extends StatefulWidget {
 }
 
 class _HistoryPageState extends State<HistoryPage> {
-  // Historique des courses du passager (`GET /api/users/me/rides`),
-  // actualisé automatiquement.
-  late final Stream<List<Map<String, dynamic>>> _rides = liveApi(
-    _load,
-    events: const {
-      'ride:status_changed',
-      'ride:paid',
-      'ride:cancelled',
-      'ride:expired',
-      'ride:accepted',
-    },
-    fallback: const Duration(seconds: 20),
-    safety: const Duration(seconds: 60),
-  );
+  late Stream<List<Map<String, dynamic>>> _rides = _open();
+
+  Stream<List<Map<String, dynamic>>> _open() => liveApi(
+        _load,
+        events: const {
+          'ride:status_changed',
+          'ride:paid',
+          'ride:cancelled',
+          'ride:expired',
+          'ride:accepted',
+        },
+        fallback: const Duration(seconds: 20),
+        safety: const Duration(seconds: 60),
+      );
 
   Future<List<Map<String, dynamic>>> _load() async {
     final data = await ApiClient.instance
         .request('GET', '/api/users/me/rides', query: {'perPage': 50});
     return (data['rides'] as List? ?? const [])
-        .map((e) => Map<String, dynamic>.from(e as Map))
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
         .toList();
-  }
-
-  static String _statusLabel(String status, bool isPaid, String? method) {
-    if (isPaid) {
-      switch (method) {
-        case 'cash':
-          return 'RÉGLÉ (Espèces Cash)';
-        case 'mobile_money':
-          return 'RÉGLÉ (Mobile Money)';
-        case 'moovi_promo':
-          return 'OFFERT PAR MOOVI';
-        default:
-          return 'RÉGLÉ';
-      }
-    }
-    switch (status) {
-      case 'searching':
-        return 'RECHERCHE CHAUFFEUR';
-      case 'accepted':
-      case 'driver_arrived':
-      case 'in_progress':
-        return 'EN COURS';
-      case 'completed':
-        return 'EN ATTENTE DE RÈGLEMENT';
-      case 'cancelled':
-        return 'ANNULÉE';
-      case 'expired':
-        return 'EXPIRÉE';
-      default:
-        return 'EN ATTENTE';
-    }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.white,
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        elevation: 0,
-        title: const Text(
-          'Historique des courses',
-          style: TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.w800,
-            color: AppColors.background,
+      backgroundColor: MooviGradient.start,
+      body: MooviGradientBackground(
+        child: SafeArea(
+          bottom: false,
+          child: Column(
+            children: [
+              const MooviHeader(
+                  title: 'Historique des courses', showBack: false),
+              Expanded(
+                child: StreamBuilder<List<Map<String, dynamic>>>(
+                  stream: _rides,
+                  builder: (context, snapshot) {
+                    if (snapshot.hasError && !snapshot.hasData) {
+                      return _Info(
+                        icon: Icons.error_outline_rounded,
+                        title: "Impossible de charger l'historique",
+                        text: errorMessage(snapshot.error!),
+                        onRetry: () => setState(() => _rides = _open()),
+                      );
+                    }
+                    if (!snapshot.hasData) {
+                      return const Center(
+                        child: CircularProgressIndicator(color: Colors.white),
+                      );
+                    }
+
+                    final rides = snapshot.data!;
+                    if (rides.isEmpty) {
+                      return const _Info(
+                        icon: Icons.history_toggle_off_rounded,
+                        title: 'Aucune course effectuée',
+                        text:
+                            'Vos prochains trajets au Gabon apparaîtront ici.',
+                      );
+                    }
+
+                    return ListView.separated(
+                      padding: EdgeInsets.fromLTRB(
+                          20, 4, 20, mooviNavBarInset(context)),
+                      itemCount: rides.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 12),
+                      itemBuilder: (context, i) => _RideCard(data: rides[i]),
+                    );
+                  },
+                ),
+              ),
+            ],
           ),
         ),
-        centerTitle: false,
       ),
-      body: StreamBuilder<List<Map<String, dynamic>>>(
-        stream: _rides,
-        builder: (context, snapshot) {
-          if (snapshot.hasError && !snapshot.hasData) {
-            return Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Text(
-                  'Impossible de charger l’historique : ${errorMessage(snapshot.error!)}',
-                  textAlign: TextAlign.center,
-                ),
+    );
+  }
+}
+
+(String, Color) _statusOf(Map<String, dynamic> d) {
+  if (d['isPaid'] == true) {
+    final label = switch (d['paymentMethod']?.toString()) {
+      'cash' => 'PAYÉ · ESPÈCES',
+      'mobile_money' => 'PAYÉ · MOBILE MONEY',
+      'moovi_promo' => 'OFFERT PAR MOOVI',
+      _ => 'PAYÉ',
+    };
+    return (label, _green);
+  }
+  return switch (d['status']?.toString()) {
+    'searching' => ('RECHERCHE CHAUFFEUR', MooviGradient.end),
+    'accepted' => ('ACCEPTÉE', MooviGradient.end),
+    'driver_arrived' => ('CHAUFFEUR ARRIVÉ', MooviGradient.end),
+    'in_progress' => ('EN COURS', MooviGradient.end),
+    'completed' => ('À RÉGLER', MooviGradient.end),
+    'cancelled' => ('ANNULÉE', _red),
+    'expired' => ('EXPIRÉE', const Color(0xFF8A7A6A)),
+    _ => ('EN ATTENTE', MooviGradient.end),
+  };
+}
+
+class _RideCard extends StatelessWidget {
+  const _RideCard({required this.data});
+  final Map<String, dynamic> data;
+
+  @override
+  Widget build(BuildContext context) {
+    final from = data['departureAddress']?.toString() ?? 'Point de départ';
+    final to = data['destinationAddress']?.toString() ?? 'Destination';
+    final price = asNum(data['paidAmount']) ??
+        asNum(data['finalPrice']) ??
+        asNum(data['agreedPrice']) ??
+        asNum(data['price']) ??
+        0;
+    final (status, statusColor) = _statusOf(data);
+    final rawStatus = data['status']?.toString();
+    final inactive = rawStatus == 'cancelled' || rawStatus == 'expired';
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: MooviGradient.cardStrong,
+        borderRadius: BorderRadius.circular(22),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              SettingsIconBox(
+                icon: data['rideType'] == 'moto'
+                    ? Icons.two_wheeler_rounded
+                    : Icons.directions_car_rounded,
               ),
-            );
-          }
-          if (!snapshot.hasData) {
-            return const Center(
-              child: CircularProgressIndicator(color: AppColors.primary),
-            );
-          }
-
-          final docs = snapshot.data!;
-
-          if (docs.isEmpty) {
-            return Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(
-                    Icons.history_toggle_off_rounded,
-                    size: 64,
-                    color: Colors.grey.shade400,
-                  ),
-                  const SizedBox(height: 16),
-                  const Text(
-                    'Aucune course effectuée',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.background,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Vos prochains trajets au Gabon apparaîtront ici.',
-                    style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
-                  ),
-                ],
-              ),
-            );
-          }
-
-          return ListView.separated(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
-            itemCount: docs.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 12),
-            itemBuilder: (context, i) {
-              final data = docs[i];
-              final from =
-                  data['departureAddress']?.toString() ?? 'Point de départ';
-              final to = data['destinationAddress']?.toString() ?? 'Destination';
-              final price =
-                  (asNum(data['finalPrice']) ?? asNum(data['price']) ?? 0)
-                      .toInt();
-              final status = data['status']?.toString() ?? 'searching';
-              final isPaid = data['isPaid'] == true;
-              final date = asDate(data['createdAt']);
-              final dateText = date == null
-                  ? ''
-                  : '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year} à ${date.hour}h${date.minute.toString().padLeft(2, '0')}';
-              final isCancelled = status == 'cancelled' || status == 'expired';
-
-              return Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: Colors.grey.shade200),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.04),
-                      blurRadius: 10,
-                      offset: const Offset(0, 3),
-                    ),
-                  ],
-                ),
+              const SizedBox(width: 12),
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          '$price FCFA',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w900,
-                            color: isCancelled ? Colors.grey : AppColors.primary,
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: isPaid
-                                ? const Color(0xFFE8F5E9)
-                                : isCancelled
-                                    ? Colors.grey.shade100
-                                    : const Color(0xFFFFF3E0),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            _statusLabel(status, isPaid,
-                                data['paymentMethod']?.toString()),
-                            style: TextStyle(
-                              fontSize: 9,
-                              fontWeight: FontWeight.w800,
-                              color: isPaid
-                                  ? const Color(0xFF2E7D32)
-                                  : isCancelled
-                                      ? Colors.grey.shade700
-                                      : AppColors.primary,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (dateText.isNotEmpty) ...[
-                      const SizedBox(height: 4),
-                      Text(dateText,
-                          style: TextStyle(
-                              fontSize: 11, color: Colors.grey.shade600)),
-                    ],
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        const Icon(Icons.radio_button_checked,
-                            size: 14, color: AppColors.primary),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            from,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                                fontSize: 13, fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const Padding(
-                      padding: EdgeInsets.only(left: 6),
-                      child: SizedBox(
-                        height: 12,
-                        child: VerticalDivider(color: Colors.grey, thickness: 1),
+                    Text(
+                      formatFcfa(price),
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: inactive
+                            ? kMooviInk.withValues(alpha: 0.45)
+                            : MooviGradient.brownCard,
                       ),
                     ),
-                    Row(
-                      children: [
-                        const Icon(Icons.location_on,
-                            size: 14, color: Colors.red),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            to,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                                fontSize: 13, fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                      ],
+                    Text(
+                      formatRelativeDate(asDate(data['createdAt'])),
+                      style: TextStyle(
+                        fontSize: 11,
+                        letterSpacing: 0.5,
+                        fontWeight: FontWeight.w600,
+                        color: kMooviInk.withValues(alpha: 0.6),
+                      ),
                     ),
                   ],
                 ),
-              );
-            },
-          );
-        },
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: statusColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  status,
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w800,
+                    color: statusColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          _Place(icon: Icons.radio_button_checked_rounded, text: from),
+          Padding(
+            padding: const EdgeInsets.only(left: 6),
+            child: Container(
+                width: 1.5,
+                height: 10,
+                color: kMooviInk.withValues(alpha: 0.25)),
+          ),
+          _Place(icon: Icons.location_on_rounded, text: to),
+        ],
+      ),
+    );
+  }
+}
+
+class _Place extends StatelessWidget {
+  const _Place({required this.icon, required this.text});
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Icon(icon, size: 14, color: MooviGradient.end),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+              color: kMooviInk,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _Info extends StatelessWidget {
+  const _Info({
+    required this.icon,
+    required this.title,
+    this.text,
+    this.onRetry,
+  });
+  final IconData icon;
+  final String title;
+  final String? text;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(32, 0, 32, mooviNavBarInset(context)),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 84,
+              height: 84,
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.2),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, size: 40, color: Colors.white),
+            ),
+            const SizedBox(height: 18),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w700,
+                color: Colors.white,
+              ),
+            ),
+            if (text != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                text!,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.4,
+                  color: Colors.white.withValues(alpha: 0.85),
+                ),
+              ),
+            ],
+            if (onRetry != null) ...[
+              const SizedBox(height: 14),
+              OutlinedButton(
+                onPressed: onRetry,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.white,
+                  side: const BorderSide(color: Colors.white),
+                  shape: const StadiumBorder(),
+                ),
+                child: const Text('Réessayer'),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

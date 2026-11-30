@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../services/Auth.dart';
 import '../../services/api_client.dart';
@@ -218,7 +217,7 @@ class _EditProfilePageState extends State<EditProfilePage> {
               child: Row(
                 children: [
                   Material(
-                    color: AppColors.cream.withOpacity(0.6),
+                    color: AppColors.cream.withValues(alpha: 0.6),
                     shape: const CircleBorder(),
                     child: InkWell(
                       customBorder: const CircleBorder(),
@@ -319,8 +318,6 @@ class _LabeledField extends StatelessWidget {
     required this.controller,
     this.validator,
     this.textCapitalization = TextCapitalization.none,
-    this.keyboardType,
-    this.inputFormatters,
     this.textInputAction = TextInputAction.next,
     this.readOnly = false,
   });
@@ -332,8 +329,6 @@ class _LabeledField extends StatelessWidget {
   final TextEditingController controller;
   final String? Function(String?)? validator;
   final TextCapitalization textCapitalization;
-  final TextInputType? keyboardType;
-  final List<TextInputFormatter>? inputFormatters;
   final TextInputAction textInputAction;
 
   @override
@@ -367,7 +362,7 @@ class _LabeledField extends StatelessWidget {
               borderRadius: BorderRadius.circular(20),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withOpacity(0.06),
+                  color: Colors.black.withValues(alpha: 0.06),
                   blurRadius: 14,
                   offset: const Offset(0, 4),
                 ),
@@ -380,8 +375,6 @@ class _LabeledField extends StatelessWidget {
               validator: validator,
               textCapitalization: textCapitalization,
               textInputAction: textInputAction,
-              keyboardType: keyboardType,
-              inputFormatters: inputFormatters,
               style: const TextStyle(fontSize: 16, color: AppColors.background),
               decoration: InputDecoration(
                 hintText: hint,
@@ -422,7 +415,7 @@ class _SaveButton extends StatelessWidget {
         onPressed: loading ? null : onPressed,
         style: ElevatedButton.styleFrom(
           backgroundColor: AppColors.primary,
-          disabledBackgroundColor: AppColors.primary.withOpacity(0.7),
+          disabledBackgroundColor: AppColors.primary.withValues(alpha: 0.7),
           foregroundColor: Colors.white,
           elevation: 0,
           shape: RoundedRectangleBorder(

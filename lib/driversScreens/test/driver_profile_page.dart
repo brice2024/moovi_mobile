@@ -77,7 +77,7 @@ class DriverProfilePage extends StatelessWidget {
                 borderRadius: BorderRadius.circular(10),
                 boxShadow: [
                   BoxShadow(
-                      color: Colors.black.withOpacity(.06), blurRadius: 10)
+                      color: Colors.black.withValues(alpha: .06), blurRadius: 10)
                 ],
               ),
               child: ListTile(
@@ -141,7 +141,7 @@ class _MenuTile extends StatelessWidget {
                 width: 26,
                 height: 26,
                 decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(.2),
+                    color: Colors.white.withValues(alpha: .2),
                     borderRadius: BorderRadius.circular(8)),
                 child: Icon(icon, color: Colors.white, size: 15),
               ),

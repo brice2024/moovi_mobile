@@ -5,61 +5,132 @@ import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import '../widgets/in_app_notifications.dart';
-import '../widgets/notifications_page.dart';
-import '../widgets/ride_chat_page.dart';
 import 'realtime_service.dart';
-import 'session.dart';
+
+/// Contenu d'une notification système Moovi (événement Socket.IO ou push FCM).
+class MooviNotification {
+  final String title;
+  final String body;
+  final String? type;
+  final String? rideId;
+
+  /// Étiquette Android : une notification locale et un push FCM portant la
+  /// même étiquette se remplacent au lieu de s'afficher deux fois.
+  final String? tag;
+
+  const MooviNotification({
+    required this.title,
+    this.body = '',
+    this.type,
+    this.rideId,
+    this.tag,
+  });
+
+  /// `moovi_notif_<id de la notification>` ou `moovi_ride_<id de la course>`
+  /// pour une nouvelle course proposée au chauffeur.
+  static String? tagFor({String? type, String? notificationId, String? rideId}) {
+    if (type == 'ride_new' && rideId != null) return 'moovi_ride_$rideId';
+    if (notificationId != null && notificationId.isNotEmpty) {
+      return 'moovi_notif_$notificationId';
+    }
+    return null;
+  }
+
+  /// Données d'un push FCM (valeurs texte) : `type`, `rideId`,
+  /// `notificationId`, `title`, `body`, éventuellement `payload` (JSON).
+  factory MooviNotification.fromPushData(
+    Map<String, dynamic> data, {
+    String? title,
+    String? body,
+    String? tag,
+  }) {
+    var payload = data['payload'];
+    if (payload is String) {
+      try {
+        payload = jsonDecode(payload);
+      } catch (_) {
+        payload = null;
+      }
+    }
+    final p = payload is Map ? payload : const {};
+    final type = data['type']?.toString();
+    final rideId = (data['rideId'] ?? p['rideId'])?.toString();
+    final notificationId = (data['notificationId'] ?? data['id'])?.toString();
+    return MooviNotification(
+      title: title ?? data['title']?.toString() ?? 'Moovi',
+      body: body ?? data['body']?.toString() ?? '',
+      type: type,
+      rideId: rideId,
+      tag: tag ??
+          tagFor(type: type, notificationId: notificationId, rideId: rideId),
+    );
+  }
+
+  Map<String, dynamic> get payload =>
+      {'type': type, 'rideId': rideId, 'title': title};
+}
 
 /// Notifications système quand l'application est en arrière-plan.
 ///
 /// Les événements arrivent par Socket.IO : la connexion reste ouverte tant que
 /// le processus vit (en mode chauffeur, le service de position de premier plan
 /// le maintient). Au premier plan, c'est le bandeau [InAppNotifications] qui
-/// s'affiche à la place.
+/// s'affiche à la place. Les push FCM (application fermée) passent par
+/// `PushService` et utilisent le même canal Android.
 class LocalNotifications with WidgetsBindingObserver {
   LocalNotifications._();
   static final instance = LocalNotifications._();
 
+  /// Canal Android partagé avec FCM (meta-data
+  /// `default_notification_channel_id` du manifeste).
+  static const channelId = 'moovi_events';
+  static const _channelName = 'Courses et messages';
+  static const _channelDescription =
+      'Nouvelles courses, offres, messages et paiements';
+
+  static const _initSettings = InitializationSettings(
+    android: AndroidInitializationSettings('@drawable/ic_notification'),
+    iOS: DarwinInitializationSettings(
+      requestAlertPermission: false,
+      requestBadgePermission: false,
+      requestSoundPermission: false,
+    ),
+  );
+
   final _plugin = FlutterLocalNotificationsPlugin();
   StreamSubscription<RealtimeEvent>? _sub;
   AppLifecycleState _state = AppLifecycleState.resumed;
-  int _nextId = 1;
+  static int _nextId = 1;
 
-  static const _channel = AndroidNotificationDetails(
-    'moovi_events',
-    'Courses et messages',
-    channelDescription: 'Nouvelles courses, offres, messages et paiements',
-    importance: Importance.high,
-    priority: Priority.high,
-  );
+  bool get isInForeground => _state == AppLifecycleState.resumed;
 
   Future<void> init() async {
     if (_sub != null) return;
     WidgetsBinding.instance.addObserver(this);
-    await _plugin.initialize(
-      const InitializationSettings(
-        android: AndroidInitializationSettings('@mipmap/ic_launcher'),
-        iOS: DarwinInitializationSettings(
-          requestAlertPermission: false,
-          requestBadgePermission: false,
-          requestSoundPermission: false,
-        ),
-      ),
-      onDidReceiveNotificationResponse: (r) => _open(r.payload),
-    );
+    try {
+      await _plugin.initialize(
+        _initSettings,
+        onDidReceiveNotificationResponse: (r) => _open(r.payload),
+      );
+      await _createChannel(_plugin);
+    } catch (e) {
+      // Ne bloque jamais le démarrage de l'application.
+      debugPrint('Notifications locales indisponibles ($e)');
+    }
     _sub = RealtimeService.instance
         .on(const {'notification:new', 'ride:new'}).listen(_onEvent);
-    // Passagers aussi : offres, chauffeur arrivé, paiement… en arrière-plan.
-    // L'autorisation est demandée une fois connecté (Android 13+, iOS).
-    if (AppSession.instance.currentUser != null) unawaited(requestPermission());
-    _sessionSub = AppSession.instance.changes.listen((user) {
-      if (user != null) unawaited(requestPermission());
-    });
+    // Application lancée par un appui sur une notification locale.
+    try {
+      final launch = await _plugin.getNotificationAppLaunchDetails();
+      if (launch?.didNotificationLaunchApp ?? false) {
+        _open(launch!.notificationResponse?.payload);
+      }
+    } catch (_) {}
   }
 
-  StreamSubscription<AppUser?>? _sessionSub;
-
   /// Demande l'autorisation d'afficher des notifications (Android 13+, iOS).
+  /// Utilisée seulement si Firebase Messaging est indisponible : sinon
+  /// `PushService` la demande (même autorisation système).
   Future<void> requestPermission() async {
     await _plugin
         .resolvePlatformSpecificImplementation<
@@ -74,55 +145,110 @@ class LocalNotifications with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) => _state = state;
 
+  /// Affiche une notification système (push FCM reçu au premier plan…).
+  Future<void> show(MooviNotification n) =>
+      _showWith(_plugin, n).catchError((Object e) {
+        debugPrint('Notification non affichée ($e)');
+      });
+
+  /// Affiche une notification depuis l'isolat d'arrière-plan de FCM
+  /// (application fermée) : le plugin y est initialisé à part.
+  static Future<void> showInBackground(MooviNotification n) async {
+    final plugin = FlutterLocalNotificationsPlugin();
+    await plugin.initialize(_initSettings);
+    await _createChannel(plugin);
+    await _showWith(plugin, n);
+  }
+
+  static Future<void> _createChannel(FlutterLocalNotificationsPlugin plugin) async {
+    await plugin
+        .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin>()
+        ?.createNotificationChannel(const AndroidNotificationChannel(
+          channelId,
+          _channelName,
+          description: _channelDescription,
+          importance: Importance.high,
+        ));
+  }
+
+  static Future<void> _showWith(
+      FlutterLocalNotificationsPlugin plugin, MooviNotification n) {
+    // Avec une étiquette, l'identifiant 0 est celui qu'utilise FCM : la
+    // notification locale et le push du même événement se remplacent.
+    final id = n.tag != null ? 0 : _nextId++;
+    return plugin.show(
+      id,
+      n.title,
+      n.body,
+      NotificationDetails(
+        android: AndroidNotificationDetails(
+          channelId,
+          _channelName,
+          channelDescription: _channelDescription,
+          importance: Importance.high,
+          priority: Priority.high,
+          color: const Color(0xFFFF6B00),
+          tag: n.tag,
+        ),
+        iOS: const DarwinNotificationDetails(presentSound: true),
+      ),
+      payload: jsonEncode(n.payload),
+    );
+  }
+
   void _onEvent(RealtimeEvent e) {
-    if (_state == AppLifecycleState.resumed) return;
-    final String title;
-    final String body;
-    final Map<String, dynamic> payload;
+    if (isInForeground) return;
     if (e.name == 'ride:new') {
       final ride = e.data['ride'] is Map
           ? Map<String, dynamic>.from(e.data['ride'] as Map)
           : e.data;
-      final price = ride['price'] ?? ride['finalPrice'];
-      title = 'Nouvelle course${price != null ? ' · $price FCFA' : ''}';
-      body = '${ride['departureAddress'] ?? 'Départ'} → '
-          '${ride['destinationAddress'] ?? 'Destination'}';
-      payload = {'type': 'ride_new'};
+      final price = _fcfa(ride['price'] ?? ride['finalPrice']);
+      final rideId = (ride['id'] ?? e.data['rideId'])?.toString();
+      show(MooviNotification(
+        title: 'Nouvelle course${price != null ? ' · $price' : ''}',
+        body: '${ride['departureAddress'] ?? 'Départ'} → '
+            '${ride['destinationAddress'] ?? 'Destination'}',
+        type: 'ride_new',
+        rideId: rideId,
+        tag: MooviNotification.tagFor(type: 'ride_new', rideId: rideId),
+      ));
     } else {
-      title = e.data['title']?.toString() ?? 'Moovi';
-      body = e.data['body']?.toString() ?? '';
       final p = e.data['payload'];
-      payload = {
-        'type': e.data['type']?.toString(),
-        'rideId': p is Map ? p['rideId']?.toString() : null,
-        'title': title,
-      };
+      final type = e.data['type']?.toString();
+      final rideId = p is Map ? p['rideId']?.toString() : null;
+      show(MooviNotification(
+        title: e.data['title']?.toString() ?? 'Moovi',
+        body: e.data['body']?.toString() ?? '',
+        type: type,
+        rideId: rideId,
+        tag: MooviNotification.tagFor(
+            type: type, notificationId: e.data['id']?.toString()),
+      ));
     }
-    _plugin.show(
-      _nextId++,
-      title,
-      body,
-      const NotificationDetails(
-        android: _channel,
-        iOS: DarwinNotificationDetails(presentSound: true),
-      ),
-      payload: jsonEncode(payload),
-    );
+  }
+
+  /// Montant entier avec séparateur de milliers : `2 000 FCFA`.
+  static String? _fcfa(dynamic value) {
+    final amount = value is num
+        ? value
+        : (value is String ? num.tryParse(value) : null);
+    if (amount == null) return null;
+    final digits = amount.round().abs().toString();
+    final grouped = digits.replaceAllMapped(
+        RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ' ');
+    return '${amount < 0 ? '-' : ''}$grouped FCFA';
   }
 
   void _open(String? raw) {
     if (raw == null) return;
-    final data = jsonDecode(raw) as Map<String, dynamic>;
-    // Une nouvelle course : l'application revient simplement au premier plan,
-    // sur la liste des courses déjà affichée.
-    if (data['type'] == 'ride_new') return;
-    final nav = InAppNotifications.instance.navigatorKey.currentState;
-    if (nav == null) return;
-    final rideId = data['rideId']?.toString();
-    nav.push(MaterialPageRoute(
-      builder: (_) => data['type'] == 'ride_message' && rideId != null
-          ? RideChatPage(rideId: rideId, title: data['title']?.toString() ?? 'Discussion')
-          : const NotificationsPage(),
-    ));
+    try {
+      final data = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+      InAppNotifications.instance.open(
+        type: data['type']?.toString(),
+        rideId: data['rideId']?.toString(),
+        title: data['title']?.toString(),
+      );
+    } catch (_) {}
   }
 }

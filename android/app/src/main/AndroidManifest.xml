@@ -24,6 +24,19 @@
             android:name="com.google.android.geo.API_KEY"
             android:value="${MAPS_API_KEY}"/>
 
+        <!-- Notifications push (FCM) affichées par le système quand
+             l'application est en arrière-plan : même canal, icône et couleur
+             que les notifications locales (lib/services/local_notifications.dart). -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="moovi_events"/>
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_notification"/>
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_color"
+            android:resource="@color/moovi_orange"/>
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

@@ -17,14 +17,16 @@ class UploadFile {
 /// Aucune clé de service tierce n'est embarquée dans l'application : Google
 /// Maps (Places / Routes) et PawaPay sont appelés par l'API, qui
 /// détient les clés dans son fichier `.env`. L'URL par défaut est celle de
-/// l'API sur le réseau local ; elle reste surchargeable au build avec
-/// `--dart-define=MOOVI_API_URL=https://api.exemple.com`.
+/// l'API de production (HTTPS) ; Socket.IO utilise la même origine (wss).
+/// En développement, elle reste surchargeable au build, par exemple
+/// `--dart-define=MOOVI_API_URL=http://10.0.2.2:5000` (émulateur Android,
+/// HTTP autorisé uniquement dans la variante debug).
 class ApiClient {
   ApiClient._();
   static final instance = ApiClient._();
 
   static const baseUrl = String.fromEnvironment('MOOVI_API_URL',
-      defaultValue: 'http://192.168.0.155:5000');
+      defaultValue: 'https://api.mooviride.com');
 
   static const _accessKey = 'moovi_access_token';
   static const _refreshKey = 'moovi_refresh_token';
@@ -203,7 +205,12 @@ class ApiClient {
         if (response.statusCode == 200 &&
             data is Map &&
             data['accessToken'] != null) {
-          await saveTokens(access: data['accessToken'].toString());
+          // Le backend fait tourner le jeton de rafraîchissement : l'ancien est
+          // révoqué, il faut impérativement conserver le nouveau.
+          await saveTokens(
+            access: data['accessToken'].toString(),
+            refresh: data['refreshToken']?.toString(),
+          );
         } else {
           await clearTokens();
         }
@@ -315,9 +322,42 @@ DateTime? asDate(dynamic value) {
 
 /// Message lisible pour l'utilisateur à partir d'une erreur quelconque.
 String errorMessage(Object error) {
-  if (error is ApiException) return error.message;
+  if (error is ApiException) return _apiErrorMessage(error);
   if (error is TimeoutException) {
     return 'Le serveur Moovi ne répond pas. Vérifiez votre connexion.';
   }
   return 'Connexion au serveur Moovi impossible. Vérifiez votre réseau.';
+}
+
+/// Messages en français des erreurs métier dont le libellé serveur manque de
+/// contexte (date locale de la course, pays pris en charge).
+String _apiErrorMessage(ApiException e) {
+  final details = e.details;
+  String two(int v) => v.toString().padLeft(2, '0');
+  String? scheduled() {
+    final at = asDate(details?['scheduledAt']);
+    return at == null
+        ? null
+        : '${two(at.day)}/${two(at.month)} à ${two(at.hour)}:${two(at.minute)}';
+  }
+
+  switch (e.code) {
+    case 'RIDE_NOT_DUE': // 409 : arrivée / démarrage trop tôt
+      final at = scheduled();
+      return '${at == null ? 'Course programmée' : 'Course prévue le $at'} : '
+          'vous pourrez signaler votre arrivée et démarrer la course '
+          'à l\'approche de l\'heure prévue.';
+    case 'SCHEDULED_RIDE_EXISTS': // 409 : une seule course programmée
+      final at = scheduled();
+      return 'Vous avez déjà une course programmée'
+          '${at == null ? '' : ' le $at'}. '
+          'Annulez-la pour en programmer une autre.';
+    case 'INVALID_PHONE': // 422, details.reason = UNSUPPORTED_COUNTRY
+      if (details?['reason'] == 'UNSUPPORTED_COUNTRY') {
+        final codes = details?['supportedDialCodes'];
+        return 'Ce pays n\'est pas encore pris en charge par Moovi.'
+            '${codes is List && codes.isNotEmpty ? ' Indicatifs acceptés : ${codes.join(', ')}.' : ''}';
+      }
+  }
+  return e.message;
 }

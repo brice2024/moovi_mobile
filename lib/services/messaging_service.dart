@@ -6,48 +6,14 @@ import 'api_client.dart';
 import 'realtime_service.dart';
 import 'session.dart';
 
-/// Messagerie de course et notifications, via l'API Moovi + Socket.IO.
+/// Notifications de l'utilisateur, via l'API Moovi + Socket.IO.
+///
+/// (La messagerie de course a été retirée de l'application.)
 class MessagingService {
   MessagingService._();
   static final instance = MessagingService._();
 
   final _api = ApiClient.instance;
-
-  // ───────────────────────────────────────────────────────────────────────
-  // CHAT DE COURSE (`/api/rides/<id>/messages`, événement `ride:message`)
-  // ───────────────────────────────────────────────────────────────────────
-
-  Future<List<Map<String, dynamic>>> getMessages(String rideId) async {
-    final data = await _api.request('GET', '/api/rides/$rideId/messages');
-    return _list(data['messages']);
-  }
-
-  /// Envoie par REST : l'API enregistre le message, notifie le destinataire
-  /// et le diffuse en temps réel aux deux participants.
-  Future<Map<String, dynamic>> sendMessage(String rideId, String content) =>
-      _api.request('POST', '/api/rides/$rideId/messages',
-          body: {'content': content});
-
-  /// Fil de discussion : chargé une fois, puis complété à chaque
-  /// `ride:message` reçu (sans requête supplémentaire).
-  Stream<List<Map<String, dynamic>>> messagesStream(String rideId) =>
-      liveApi<List<Map<String, dynamic>>>(
-        () => getMessages(rideId),
-        rideId: rideId,
-        events: const {'ride:message'},
-        where: (e) => e.data['rideId']?.toString() == rideId,
-        onEvent: (e, last) => mergeMessage(last ?? const [], e.data),
-        fallback: const Duration(seconds: 5),
-        safety: const Duration(seconds: 60),
-      );
-
-  /// Ajoute un message à la liste sans doublon (même id).
-  static List<Map<String, dynamic>> mergeMessage(
-      List<Map<String, dynamic>> list, Map<String, dynamic> message) {
-    final id = message['id']?.toString();
-    if (id != null && list.any((m) => m['id']?.toString() == id)) return list;
-    return [...list, message];
-  }
 
   // ───────────────────────────────────────────────────────────────────────
   // NOTIFICATIONS (`/api/notifications`, événement `notification:new`)

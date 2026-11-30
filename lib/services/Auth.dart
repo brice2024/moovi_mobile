@@ -5,9 +5,11 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'api_client.dart';
 import 'driver_service.dart';
+import 'push_service.dart';
 import 'session.dart';
 
-/// Authentification via l'API Moovi (OTP WhatsApp/SMS, email, JWT).
+/// Authentification via l'API Moovi : numéro de téléphone + code OTP
+/// (WhatsApp/SMS), puis jetons JWT (accès + rafraîchissement).
 class AuthService {
   AuthService._() {
     ApiClient.instance.onSessionExpired = () {
@@ -25,6 +27,10 @@ class AuthService {
   /// Dernier code OTP renvoyé par l'API en mode développement
   /// (`OTP_DEBUG_RETURN_CODE=true`), sinon null.
   String? lastDebugOtp;
+
+  /// Délai avant de pouvoir redemander un code (`resendCooldownSeconds`
+  /// renvoyé par l'API au dernier envoi).
+  int resendCooldownSeconds = 30;
 
   /// Restaure la session enregistrée au démarrage de l'application.
   Future<void> restoreSession() async {
@@ -58,33 +64,14 @@ class AuthService {
   /// Met à jour l'utilisateur courant à partir d'une réponse de l'API.
   AppUser updateUserFromJson(Map<String, dynamic> json) => _setUser(json);
 
-  Future<AppUser> register(
-          {required String fullname,
-          required String email,
-          required String password,
-          String? referralCode}) async =>
-      _apply(await ApiClient.instance.request('POST', '/api/auth/register',
-          authenticated: false,
-          body: {
-            'fullname': fullname,
-            'email': email.trim(),
-            'password': password,
-            if (referralCode != null && referralCode.isNotEmpty)
-              'referralCode': referralCode,
-          }));
-
-  Future<AppUser> login(
-          {required String email, required String password}) async =>
-      _apply(await ApiClient.instance.request('POST', '/api/auth/login',
-          authenticated: false,
-          body: {'email': email.trim(), 'password': password}));
-
   /// Demande l'envoi d'un code OTP (WhatsApp via WAHA côté API).
   Future<void> sendOTP(String phoneNumber) async {
     _pendingPhone = phoneNumber;
     final data = await ApiClient.instance.request('POST', '/api/auth/otp/send',
         authenticated: false, body: {'phoneNumber': phoneNumber});
     lastDebugOtp = data['debugOtp']?.toString();
+    resendCooldownSeconds =
+        asNum(data['resendCooldownSeconds'])?.toInt() ?? resendCooldownSeconds;
   }
 
   /// Vérifie le code OTP. Lève une [ApiException] avec le message de l'API
@@ -134,8 +121,12 @@ class AuthService {
       } catch (_) {}
     }
     try {
-      await ApiClient.instance.request('POST', '/api/auth/logout',
-          body: {'refreshToken': ApiClient.instance.refreshToken});
+      final deviceToken = PushService.instance.token;
+      await ApiClient.instance.request('POST', '/api/auth/logout', body: {
+        'refreshToken': ApiClient.instance.refreshToken,
+        // Permet à l'API d'oublier le jeton push de cet appareil.
+        if (deviceToken != null) 'deviceToken': deviceToken,
+      });
     } catch (_) {}
     await _clearLocal();
   }

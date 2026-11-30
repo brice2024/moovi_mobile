@@ -89,6 +89,38 @@ class PlacesService {
     return LatLng(lat.toDouble(), lng.toDouble());
   }
 
+  /// Le proxy de géocodage inverse ne répond pas (route absente) : on
+  /// n'insiste pas pendant la session.
+  static bool _reverseUnavailable = false;
+
+  /// Adresse lisible d'un point (`GET /api/maps/geocode/reverse`), ou null
+  /// si elle est inconnue ou si l'API ne propose pas encore ce service.
+  /// Ne lève jamais d'exception : le point reste utilisable sans adresse.
+  Future<String?> reverseGeocode(LatLng position, {String language = 'fr'}) async {
+    if (_reverseUnavailable) return null;
+    try {
+      final data = await _api.request(
+        'GET',
+        '/api/maps/geocode/reverse',
+        query: {
+          'lat': position.latitude,
+          'lng': position.longitude,
+          'language': language,
+        },
+      );
+      final address =
+          (data['address'] ?? data['formattedAddress'] ?? data['description'])
+              ?.toString()
+              .trim();
+      return address == null || address.isEmpty ? null : address;
+    } on ApiException catch (e) {
+      if (e.statusCode == 404 || e.statusCode == 405) _reverseUnavailable = true;
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<Map<String, dynamic>> _call(
       Future<Map<String, dynamic>> Function() request) async {
     try {

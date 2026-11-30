@@ -15,7 +15,7 @@ Future<bool?> showRechargeWalletSheet({
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
-    barrierColor: Colors.black.withOpacity(0.6),
+    barrierColor: Colors.black.withValues(alpha: 0.6),
     builder: (_) => RechargeWalletSheet(
       driverId: driverId,
       initialAmount: defaultAmount,
@@ -488,7 +488,7 @@ class _RechargeWalletSheetState extends State<RechargeWalletSheet> {
                     Container(
                       padding: const EdgeInsets.all(7),
                       decoration: BoxDecoration(
-                        color: brandColor.withOpacity(0.12),
+                        color: brandColor.withValues(alpha: 0.12),
                         shape: BoxShape.circle,
                       ),
                       child: Icon(Icons.phone_android_rounded, color: brandColor, size: 18),
@@ -648,7 +648,7 @@ class _RechargeWalletSheetState extends State<RechargeWalletSheet> {
               child: CircularProgressIndicator(
                 strokeWidth: 4,
                 valueColor: const AlwaysStoppedAnimation(MooviColors.orange),
-                backgroundColor: MooviColors.orange.withOpacity(0.15),
+                backgroundColor: MooviColors.orange.withValues(alpha: 0.15),
               ),
             ),
             const Icon(Icons.phone_iphone_rounded, size: 36, color: MooviColors.orange),

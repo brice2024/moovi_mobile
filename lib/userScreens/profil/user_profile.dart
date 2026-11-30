@@ -29,11 +29,11 @@ class UserProfile {
     final d = data ?? const <String, dynamic>{};
     return UserProfile(
       uid: uid,
-      firstName: d['firstName'] as String? ?? '',
-      lastName: d['lastName'] as String? ?? '',
-      phone: d['phone'] as String? ?? '',
-      photoUrl: d['photoUrl'] as String?,
-      photoPath: d['photoPath'] as String?,
+      firstName: d['firstName']?.toString() ?? '',
+      lastName: d['lastName']?.toString() ?? '',
+      phone: (d['phone'] ?? d['phoneNumber'])?.toString() ?? '',
+      photoUrl: d['photoUrl']?.toString(),
+      photoPath: d['photoPath']?.toString(),
       rating: (d['rating'] as num?)?.toDouble() ?? 0,
       ridesCount: (d['ridesCount'] as num?)?.toInt() ?? 0,
     );

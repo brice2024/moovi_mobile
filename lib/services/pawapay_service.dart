@@ -307,8 +307,13 @@ class PawaPayDepositResult {
   });
 
   bool get isCompleted => status.toUpperCase() == 'COMPLETED';
+
+  /// Échec définitif : on arrête de sonder. `NOT_FOUND` est renvoyé par
+  /// l'ancienne API quand PawaPay ne connaît pas le dépôt (la nouvelle API
+  /// renvoie alors `FAILED`).
   bool get isFailed => const {
         'FAILED',
+        'NOT_FOUND',
         'REJECTED',
         'EXPIRED',
         'CANCELLED',
@@ -452,14 +457,22 @@ class PawaPayService {
       final data = await ApiClient.instance
           .request('GET', '/api/wallet/recharge/$depositId/status');
       final tx = data['transaction'];
+      final txFailed = tx is Map && tx['status'] == 'failed';
+      var status = data['status']?.toString() ?? 'SUBMITTED';
+      // Transaction marquée « failed » par l'API : échec définitif, quel que
+      // soit le statut brut renvoyé par la passerelle.
+      if (txFailed && status.toUpperCase() != 'COMPLETED') status = 'FAILED';
+      final upper = status.toUpperCase();
       return PawaPayDepositResult(
-        success: data['status']?.toString().toUpperCase() == 'COMPLETED',
+        success: upper == 'COMPLETED',
         depositId: depositId,
-        status: data['status']?.toString() ?? 'SUBMITTED',
+        status: status,
         isSimulated: data['simulated'] == true,
         walletBalance: asNum(data['walletBalance'])?.toDouble(),
-        rejectionReason: tx is Map && tx['status'] == 'failed'
-            ? 'Paiement refusé ou annulé.'
+        rejectionReason: txFailed || upper == 'FAILED' || upper == 'NOT_FOUND'
+            ? (tx is Map && (tx['failureReason']?.toString() ?? '').isNotEmpty
+                ? tx['failureReason'].toString()
+                : "Paiement refusé, annulé ou introuvable chez l'opérateur.")
             : null,
       );
     } catch (e) {

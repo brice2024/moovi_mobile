@@ -1,10 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:moovi/widgets/moovi_scaffold.dart';
 
+import '../driversScreens/DriverDocsVerificationPage.dart';
+import '../driversScreens/wallet/driver_wallet_page.dart';
 import '../services/api_client.dart';
 import '../services/messaging_service.dart';
-import 'ride_chat_page.dart';
 
-/// Notifications de l'utilisateur, mises à jour en temps réel.
+const _ink = Color(0xFF3A2208);
+
+/// Notifications de l'utilisateur (`GET /api/notifications`), mises à jour
+/// en temps réel (`notification:new`).
 class NotificationsPage extends StatefulWidget {
   const NotificationsPage({super.key});
 
@@ -13,30 +18,28 @@ class NotificationsPage extends StatefulWidget {
 }
 
 class _NotificationsPageState extends State<NotificationsPage> {
-  static const _orange = Color(0xFFFF7A00);
-  late final Stream<List<Map<String, dynamic>>> _stream =
+  late Stream<List<Map<String, dynamic>>> _stream =
       MessagingService.instance.notificationsStream();
   final _readLocally = <String>{};
 
   static IconData _icon(String? type) {
     switch (type) {
-      case 'ride_message':
-        return Icons.chat_bubble_outline;
       case 'ride_offer':
       case 'offer_accepted':
-        return Icons.local_offer_outlined;
+        return Icons.local_offer_rounded;
       case 'ride_paid':
       case 'wallet_recharged':
+      case 'wallet_adjustment':
       case 'referral_reward':
-        return Icons.account_balance_wallet_outlined;
+        return Icons.account_balance_wallet_rounded;
       case 'document_reviewed':
       case 'driver_verification':
-        return Icons.verified_user_outlined;
+        return Icons.verified_user_rounded;
       case 'ride_cancelled':
       case 'ride_expired':
-        return Icons.cancel_outlined;
+        return Icons.cancel_rounded;
       default:
-        return Icons.directions_car_outlined;
+        return Icons.directions_car_rounded;
     }
   }
 
@@ -50,96 +53,236 @@ class _NotificationsPageState extends State<NotificationsPage> {
     return '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
   }
 
+  /// Marque comme lue puis ouvre l'écran lié (dossier chauffeur, wallet).
   Future<void> _open(Map<String, dynamic> n) async {
     final id = n['id']?.toString();
     if (id != null && n['isRead'] != true && !_readLocally.contains(id)) {
       setState(() => _readLocally.add(id));
       MessagingService.instance.markRead(id).catchError((_) {});
     }
-    final payload = n['payload'];
-    final rideId = payload is Map ? payload['rideId']?.toString() : null;
-    if (n['type'] == 'ride_message' && rideId != null && mounted) {
-      await Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) =>
-              RideChatPage(rideId: rideId, title: n['title']?.toString() ?? 'Messages'),
-        ),
-      );
+    final Widget? page = switch (n['type']?.toString()) {
+      'document_reviewed' ||
+      'driver_verification' =>
+        const DriverVerificationPage(),
+      'wallet_recharged' || 'wallet_adjustment' => const DriverWalletPage(),
+      _ => null,
+    };
+    if (page != null && mounted) {
+      await Navigator.push(context, MaterialPageRoute(builder: (_) => page));
     }
+  }
+
+  Future<void> _markAll() async {
+    try {
+      await MessagingService.instance.markAllRead();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(errorMessage(e))));
+      return;
+    }
+    if (mounted) setState(() => _readLocally.add('*'));
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFF6F6F8),
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        foregroundColor: Colors.black,
-        elevation: 0.5,
-        title: const Text('Notifications',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              try {
-                await MessagingService.instance.markAllRead();
-              } catch (e) {
-                if (!context.mounted) return;
-                ScaffoldMessenger.of(context)
-                    .showSnackBar(SnackBar(content: Text(errorMessage(e))));
-                return;
-              }
-              if (mounted) setState(() => _readLocally.add('*'));
-            },
-            child: const Text('Tout lire', style: TextStyle(color: _orange)),
-          ),
-        ],
-      ),
-      body: StreamBuilder<List<Map<String, dynamic>>>(
-        stream: _stream,
-        builder: (context, snap) {
-          if (snap.hasError && !snap.hasData) {
-            return Center(child: Text(errorMessage(snap.error!)));
-          }
-          if (!snap.hasData) {
-            return const Center(child: CircularProgressIndicator(color: _orange));
-          }
-          final items = snap.data!;
-          if (items.isEmpty) {
-            return const Center(
-                child: Text('Aucune notification',
-                    style: TextStyle(color: Colors.grey)));
-          }
-          return ListView.separated(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            itemCount: items.length,
-            separatorBuilder: (_, __) => const Divider(height: 1),
-            itemBuilder: (context, i) {
-              final n = items[i];
-              final unread = n['isRead'] != true &&
-                  !_readLocally.contains('*') &&
-                  !_readLocally.contains(n['id']?.toString());
-              return ListTile(
-                tileColor: unread ? const Color(0xFFFFF1E4) : Colors.white,
-                leading: CircleAvatar(
-                  backgroundColor: _orange.withValues(alpha: 0.12),
-                  child: Icon(_icon(n['type']?.toString()), color: _orange),
+      backgroundColor: MooviGradient.start,
+      body: MooviGradientBackground(
+        child: SafeArea(
+          child: Column(
+            children: [
+              MooviHeader(
+                title: 'Notifications',
+                trailing: TextButton(
+                  onPressed: _markAll,
+                  style: TextButton.styleFrom(foregroundColor: Colors.white),
+                  child: const Text('Tout lire',
+                      style: TextStyle(fontWeight: FontWeight.w600)),
                 ),
-                title: Text(n['title']?.toString() ?? '',
-                    style: TextStyle(
-                        color: Colors.black,
-                        fontWeight: unread ? FontWeight.w800 : FontWeight.w500,
-                        fontSize: 14)),
-                subtitle: Text(
-                    '${n['body'] ?? ''}\n${_when(n['createdAt'])}',
-                    style: const TextStyle(fontSize: 12, color: Colors.black54)),
-                isThreeLine: true,
-                onTap: () => _open(n),
-              );
-            },
-          );
-        },
+              ),
+              Expanded(
+                child: StreamBuilder<List<Map<String, dynamic>>>(
+                  stream: _stream,
+                  builder: (context, snap) {
+                    if (snap.hasError && !snap.hasData) {
+                      return _Message(
+                        icon: Icons.cloud_off_rounded,
+                        text: errorMessage(snap.error!),
+                        onRetry: () => setState(() => _stream =
+                            MessagingService.instance.notificationsStream()),
+                      );
+                    }
+                    if (!snap.hasData) {
+                      return const Center(
+                          child:
+                              CircularProgressIndicator(color: Colors.white));
+                    }
+                    final items = snap.data!;
+                    if (items.isEmpty) {
+                      return const _Message(
+                        icon: Icons.notifications_off_rounded,
+                        text: 'Aucune notification',
+                      );
+                    }
+                    return ListView.separated(
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+                      itemCount: items.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 10),
+                      itemBuilder: (context, i) {
+                        final n = items[i];
+                        final unread = n['isRead'] != true &&
+                            !_readLocally.contains('*') &&
+                            !_readLocally.contains(n['id']?.toString());
+                        return _NotificationCard(
+                          icon: _icon(n['type']?.toString()),
+                          title: n['title']?.toString() ?? '',
+                          body: n['body']?.toString() ?? '',
+                          when: _when(n['createdAt']),
+                          unread: unread,
+                          onTap: () => _open(n),
+                        );
+                      },
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _NotificationCard extends StatelessWidget {
+  const _NotificationCard({
+    required this.icon,
+    required this.title,
+    required this.body,
+    required this.when,
+    required this.unread,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String body;
+  final String when;
+  final bool unread;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: unread ? Colors.white : MooviGradient.cardStrong,
+      borderRadius: BorderRadius.circular(20),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(20),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: MooviGradient.card,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(icon, size: 21, color: _ink),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            title,
+                            style: TextStyle(
+                              fontSize: 14,
+                              color: _ink,
+                              fontWeight:
+                                  unread ? FontWeight.w800 : FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (unread)
+                          Container(
+                            width: 8,
+                            height: 8,
+                            margin: const EdgeInsets.only(left: 6),
+                            decoration: const BoxDecoration(
+                              color: MooviGradient.end,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (body.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        body,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.35,
+                          color: _ink.withValues(alpha: 0.8),
+                        ),
+                      ),
+                    ],
+                    if (when.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        when,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: _ink.withValues(alpha: 0.55),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Message extends StatelessWidget {
+  const _Message({required this.icon, required this.text, this.onRetry});
+  final IconData icon;
+  final String text;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 44, color: Colors.white),
+            const SizedBox(height: 12),
+            Text(text,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white, fontSize: 15)),
+            if (onRetry != null)
+              TextButton(
+                onPressed: onRetry,
+                style: TextButton.styleFrom(foregroundColor: Colors.white),
+                child: const Text('Réessayer'),
+              ),
+          ],
+        ),
       ),
     );
   }

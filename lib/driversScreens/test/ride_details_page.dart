@@ -74,16 +74,31 @@ class _RideDetailsPageState extends State<RideDetailsPage> {
 
       // Course attribuée à un autre chauffeur, annulée ou expirée.
       if (status != null && status != 'searching') {
-        _rideSubscription?.cancel();
         final message = switch (status) {
           'cancelled' => 'Le passager a annulé cette course.',
           'expired' => 'Cette demande de course a expiré.',
-          _ => 'Cette course a été attribuée à un autre chauffeur.',
+          _ => 'Course attribuée à un autre chauffeur',
         };
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
-        Navigator.maybePop(context);
+        _leave(message);
       }
-    }, onError: (_) {});
+    }, onError: (Object e) {
+      // Un chauffeur candidat perd l'accès à la course (403 / 404) dès
+      // qu'elle est attribuée à un autre chauffeur ou supprimée.
+      if (e is ApiException && (e.statusCode == 403 || e.statusCode == 404)) {
+        _leave('Course attribuée à un autre chauffeur');
+      }
+    });
+  }
+
+  bool _leaving = false;
+
+  /// Ferme l'écran une seule fois avec un message.
+  void _leave(String message) {
+    if (!mounted || _leaving) return;
+    _leaving = true;
+    _rideSubscription?.cancel();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    Navigator.maybePop(context);
   }
 
   Future<void> _submitOffer(int price) async {
@@ -142,6 +157,10 @@ class _RideDetailsPageState extends State<RideDetailsPage> {
                     const Spacer(),
                     IdTag(widget.offer.id.substring(0, widget.offer.id.length.clamp(0, 6))),
                   ]),
+                  if (widget.offer.scheduledAt != null) ...[
+                    const SizedBox(height: 12),
+                    Center(child: ScheduledBadge(widget.offer.scheduledAt!)),
+                  ],
                   const SizedBox(height: 14),
                   _priceCard(),
                   const SizedBox(height: 14),

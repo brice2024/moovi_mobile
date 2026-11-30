@@ -1,9 +1,7 @@
 import '../functions.dart';
-import '../services/api_client.dart';
 import '../services/realtime_service.dart';
 
-/// Chauffeurs disponibles affichés sur la carte passager
-/// (remplace l'écoute de la collection Firestore `test_drivers`).
+/// Chauffeurs disponibles affichés sur la carte passager.
 class NearbyDriversService {
   /// `GET /api/drivers/nearby` autour de la position fournie, mis à jour en
   /// temps réel : déplacements appliqués directement depuis

@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "893028295678",
+    "project_id": "moovi-7d733",
+    "storage_bucket": "moovi-7d733.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:893028295678:android:f4d7e59dbbd92123c696af",
+        "android_client_info": {
+          "package_name": "wicotech.com.moovi"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCXRCwJBfu0AbKY4iaNnetI6Dw7wzUgoVo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

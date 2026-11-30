@@ -3,7 +3,7 @@ import 'package:flutter_polyline_points/flutter_polyline_points.dart';
 
 import '../api_client.dart';
 
-/// Prix recommandé par l'API pour une catégorie (voiture, confort, moto).
+/// Prix recommandé par l'API pour une catégorie (voiture, moto).
 class PriceEstimate {
   final String rideType;
   final int recommendedPrice;

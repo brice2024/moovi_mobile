@@ -2,10 +2,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../services/contact_service.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import '../../functions.dart';
 import '../../services/api_client.dart';
 import '../../services/driver_service.dart';
 import '../../services/itinéraire/DirectionsService.dart';
-import '../../widgets/ride_chat_page.dart';
 import 'driver_theme.dart';
 import 'ride_offer.dart';
 
@@ -146,8 +146,12 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
         } catch (_) {}
         return;
       }
+      // RIDE_NOT_DUE : course programmée, trop tôt pour arriver / démarrer.
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.message), backgroundColor: Colors.red),
+        SnackBar(
+          content: Text(errorMessage(e)),
+          backgroundColor: e.code == 'RIDE_NOT_DUE' ? null : Colors.red,
+        ),
       );
     } catch (e) {
       if (!mounted) return;
@@ -183,7 +187,7 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      // L'API marque la course payée et prélève atomiquement la commission (15 %).
+      // L'API marque la course payée et prélève atomiquement la commission Moovi.
       final result = await DriverService.instance.confirmCashPayment(widget.offer.id);
       if (!mounted) return;
       setState(() => _isPaid = true);
@@ -193,7 +197,7 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
         SnackBar(
           content: Text(blocked
               ? 'Paiement confirmé. Solde insuffisant : rechargez votre portefeuille pour reprendre les courses.'
-              : 'Paiement espèces confirmé. La commission de 15 % a été prélevée à la fin de la course.'),
+              : 'Paiement espèces confirmé. La commission Moovi de ${(kMooviCommissionRate * 100).round()} % a été prélevée de votre portefeuille.'),
           backgroundColor: blocked ? Colors.red : MooviColors.green,
         ),
       );
@@ -291,7 +295,7 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
-                      'Commission: ${(finalPrice * 0.15).round()} FCFA (15%)',
+                      'Commission : ${(finalPrice * kMooviCommissionRate).round()} FCFA (${(kMooviCommissionRate * 100).round()} %)',
                       style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: MooviColors.orange),
                     ),
                   ),
@@ -476,28 +480,8 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
                   ]),
                 ]),
                 const SizedBox(height: 14),
-                Row(children: [
-                  Expanded(
-                    child: _action(Icons.call, 'Appeler',
-                        () => ContactService.call(context, _clientPhone ?? widget.offer.clientPhone)),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _action(Icons.chat_bubble_outline, 'Message', () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => RideChatPage(
-                            rideId: widget.offer.id,
-                            title: (widget.offer.clientName ?? '').isNotEmpty
-                                ? widget.offer.clientName!
-                                : 'Passager',
-                          ),
-                        ),
-                      );
-                    }),
-                  ),
-                ]),
+                _action(Icons.call, 'Appeler le passager',
+                    () => ContactService.call(context, _clientPhone ?? widget.offer.clientPhone)),
                 const SizedBox(height: 12),
                 OrangeButton(
                   label: _buttonLabel,

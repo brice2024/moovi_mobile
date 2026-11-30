@@ -1,4 +1,5 @@
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import '../../functions.dart';
 import '../../services/api_client.dart';
 
 enum RideType { voiture, moto }
@@ -8,7 +9,7 @@ class RideOffer {
   final String id;
   final RideType type;
 
-  /// Catégorie exacte côté API : voiture | confort | moto.
+  /// Catégorie exacte côté API : voiture | moto.
   final String rideTypeName;
   final String from;
   final String to;
@@ -25,6 +26,9 @@ class RideOffer {
   final String? clientPhone;
   final LatLng? departureLocation;
   final LatLng? destinationLocation;
+
+  /// Prise en charge planifiée (heure locale), null pour une course immédiate.
+  final DateTime? scheduledAt;
 
   const RideOffer({
     required this.id,
@@ -45,6 +49,7 @@ class RideOffer {
     this.clientPhone,
     this.departureLocation,
     this.destinationLocation,
+    this.scheduledAt,
   });
 
   factory RideOffer.fromApi(Map<String, dynamic> data) {
@@ -86,6 +91,7 @@ class RideOffer {
       clientPhone: data['clientPhone']?.toString(),
       departureLocation: point(data['departure']),
       destinationLocation: point(data['destination']),
+      scheduledAt: rideScheduledAt(data),
     );
   }
 }

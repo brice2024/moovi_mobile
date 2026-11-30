@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../functions.dart';
+
 class MooviColors {
   static const orange = Color(0xFFFF7A00);
   static const orangeSoft = Color(0xFFFFF1E4);
@@ -96,6 +98,36 @@ class OutlineBtn extends StatelessWidget {
           ),
           child: Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
         ),
+      );
+}
+
+/// Badge des courses planifiées : « Prévue le 01/12 à 08:30 ».
+class ScheduledBadge extends StatelessWidget {
+  final DateTime at;
+  final bool compact;
+  const ScheduledBadge(this.at, {super.key, this.compact = false});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: EdgeInsets.symmetric(
+            horizontal: compact ? 8 : 12, vertical: compact ? 4 : 6),
+        decoration: BoxDecoration(
+          color: const Color(0xFFEDE7FF),
+          borderRadius: BorderRadius.circular(compact ? 8 : 20),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.event_rounded,
+              size: compact ? 12 : 14, color: const Color(0xFF5B3CC4)),
+          const SizedBox(width: 4),
+          Text(
+            scheduledBadgeLabel(at),
+            style: TextStyle(
+              fontSize: compact ? 9 : 11,
+              color: const Color(0xFF5B3CC4),
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ]),
       );
 }
 

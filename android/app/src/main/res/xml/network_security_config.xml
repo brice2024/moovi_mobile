@@ -1,10 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- HTTP non chiffré autorisé uniquement vers l'API Moovi du réseau local
-     (et l'émulateur). Tout autre domaine reste en HTTPS obligatoire.
-     Passer l'API en HTTPS avant une diffusion publique. -->
+<!-- Release / profile : HTTPS obligatoire pour tous les domaines
+     (API https://api.mooviride.com, Socket.IO en wss).
+     La variante debug remplace ce fichier (src/debug/res/xml) pour autoriser
+     l'API locale en HTTP sur l'émulateur (10.0.2.2) et localhost. -->
 <network-security-config>
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">192.168.1.114</domain>
-        <domain includeSubdomains="false">10.0.2.2</domain>
-    </domain-config>
+    <base-config cleartextTrafficPermitted="false" />
 </network-security-config>

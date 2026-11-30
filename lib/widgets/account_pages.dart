@@ -1,262 +1,204 @@
 import 'package:flutter/material.dart';
+import 'package:moovi/widgets/moovi_scaffold.dart';
 
-import '../services/Auth.dart';
+import '../driversScreens/DriverDocsVerificationPage.dart';
 import '../services/api_client.dart';
 import '../services/contact_service.dart';
 import '../services/driver_service.dart';
-import '../services/local_notifications.dart';
-import '../services/session.dart';
+import '../userScreens/settings/language_page.dart';
+import '../userScreens/settings/notifications_settings_page.dart';
+import '../userScreens/settings/security_page.dart';
+import '../userScreens/settings/settings_widgets.dart';
 import 'notifications_page.dart';
 
-const _orange = Color(0xFFFF7A00);
-
-PreferredSizeWidget _appBar(String title) => AppBar(
-      backgroundColor: Colors.white,
-      foregroundColor: Colors.black,
-      elevation: 0.5,
-      title: Text(title,
-          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-    );
-
-Widget _section(List<Widget> children) => Container(
-      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-      decoration: BoxDecoration(
-          color: Colors.white, borderRadius: BorderRadius.circular(14)),
-      child: Column(children: children),
-    );
-
-/// Retourne à l'écran racine puis ferme la session (l'AuthWrapper affiche
-/// alors l'écran de connexion).
-Future<void> _signOut(BuildContext context, Future<void> Function() action) async {
-  final nav = Navigator.of(context);
-  await action();
-  nav.popUntil((r) => r.isFirst);
-}
-
-/// Choix de la langue : seul le français est disponible pour l'instant.
-Future<void> showLanguageSheet(BuildContext context) => showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.white,
-      builder: (_) => const SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          ListTile(
-              title: Text('Langue de l\'application',
-                  style: TextStyle(fontWeight: FontWeight.w700))),
-          ListTile(
-            leading: Icon(Icons.check_circle, color: _orange),
-            title: Text('Français'),
-          ),
-          ListTile(
-            enabled: false,
-            leading: Icon(Icons.circle_outlined),
-            title: Text('English'),
-            subtitle: Text('Bientôt disponible'),
-          ),
-          SizedBox(height: 8),
-        ]),
-      ),
-    );
-
-/// Sécurité du compte : session, déconnexion, suppression.
-class SecurityPage extends StatelessWidget {
-  const SecurityPage({super.key});
-
-  Future<void> _delete(BuildContext context) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Supprimer mon compte ?'),
-        content: const Text(
-            'Votre compte sera désactivé et vos données personnelles anonymisées. '
-            'Cette action est définitive.'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Annuler')),
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Supprimer', style: TextStyle(color: Colors.red))),
-        ],
-      ),
-    );
-    if (ok != true || !context.mounted) return;
-    try {
-      await _signOut(context, AuthService.instance.deleteAccount);
-    } catch (e) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(errorMessage(e)), backgroundColor: Colors.red));
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final user = AppSession.instance.currentUser;
-    return Scaffold(
-      backgroundColor: const Color(0xFFF6F6F8),
-      appBar: _appBar('Sécurité'),
-      body: ListView(children: [
-        _section([
-          ListTile(
-            leading: const Icon(Icons.phone_iphone),
-            title: const Text('Numéro de connexion'),
-            subtitle: Text(user?.phoneNumber ?? '—'),
-          ),
-          const ListTile(
-            leading: Icon(Icons.verified_user_outlined),
-            title: Text('Connexion par code WhatsApp'),
-            subtitle: Text(
-                'Aucun mot de passe : un code à usage unique est envoyé à chaque connexion.'),
-          ),
-        ]),
-        _section([
-          ListTile(
-            leading: const Icon(Icons.logout),
-            title: const Text('Se déconnecter de cet appareil'),
-            onTap: () => _signOut(context, AuthService.instance.logout),
-          ),
-          ListTile(
-            leading: const Icon(Icons.delete_outline, color: Colors.red),
-            title: const Text('Supprimer mon compte',
-                style: TextStyle(color: Colors.red)),
-            onTap: () => _delete(context),
-          ),
-        ]),
-      ]),
-    );
-  }
-}
-
-/// Paramètres généraux (notifications, langue, sécurité).
+/// Paramètres généraux (notifications, sécurité, langue) — accès depuis le
+/// profil chauffeur. Les pages détaillées sont dans `userScreens/settings`.
 class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key});
 
+  void _push(BuildContext context, Widget page) =>
+      Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFFF6F6F8),
-      appBar: _appBar('Paramètres'),
-      body: ListView(children: [
-        _section([
-          ListTile(
-            leading: const Icon(Icons.notifications_active_outlined),
-            title: const Text('Autoriser les notifications'),
-            subtitle: const Text('Courses et messages reçus en arrière-plan'),
-            onTap: () async {
-              await LocalNotifications.instance.requestPermission();
-              if (!context.mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                  content: Text('Préférence enregistrée dans les réglages du téléphone')));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.notifications_none),
-            title: const Text('Mes notifications'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.push(context,
-                MaterialPageRoute(builder: (_) => const NotificationsPage())),
-          ),
-          ListTile(
-            leading: const Icon(Icons.language),
-            title: const Text('Langue'),
-            trailing: const Text('Français'),
-            onTap: () => showLanguageSheet(context),
-          ),
-          ListTile(
-            leading: const Icon(Icons.shield_outlined),
-            title: const Text('Sécurité'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.push(context,
-                MaterialPageRoute(builder: (_) => const SecurityPage())),
-          ),
-        ]),
-      ]),
+    return SettingsScaffold(
+      title: 'Paramètres',
+      children: [
+        SettingsCard(
+          children: [
+            SettingsTile(
+              icon: Icons.notifications_none_rounded,
+              title: 'Notifications',
+              onTap: () => _push(context, const NotificationsSettingsPage()),
+            ),
+            SettingsTile(
+              icon: Icons.inbox_rounded,
+              title: 'Mes notifications',
+              onTap: () => _push(context, const NotificationsPage()),
+            ),
+            SettingsTile(
+              icon: Icons.shield_rounded,
+              title: 'Sécurité',
+              onTap: () => _push(context, const SecurityPage()),
+            ),
+            SettingsTile(
+              icon: Icons.language_rounded,
+              title: 'Langue',
+              trailingText: 'Français',
+              onTap: () => _push(context, const LanguagePage()),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }
 
-/// Assistance : FAQ et contacts du service client fournis par l'API.
-class SupportPage extends StatelessWidget {
+/// Assistance : FAQ et contacts du service client fournis par l'API
+/// (`GET /api/support`).
+class SupportPage extends StatefulWidget {
   const SupportPage({super.key});
 
+  @override
+  State<SupportPage> createState() => _SupportPageState();
+}
+
+class _SupportPageState extends State<SupportPage> {
+  late final Future<Map<String, dynamic>> _support =
+      ApiClient.instance.request('GET', '/api/support', authenticated: false);
+
   static const _faq = [
-    ('Comment est fixé le prix ?',
-        'Vous proposez un prix dans la fourchette indiquée ; les chauffeurs peuvent accepter ou faire une contre-offre.'),
-    ('Comment payer ma course ?',
-        'En espèces au chauffeur, ou par Airtel Money / Moov Money depuis l\'application à la fin de la course.'),
-    ('Comment devenir chauffeur ?',
-        'Depuis votre profil, « Passer en mode chauffeur », puis envoyez vos documents. Votre dossier est validé par l\'équipe Moovi.'),
-    ('Pourquoi je ne peux pas me mettre en ligne ?',
-        'Votre dossier doit être validé et votre portefeuille ne doit pas être bloqué (solde insuffisant pour la commission).'),
+    (
+      'Comment est fixé le prix ?',
+      'Vous proposez un prix dans la fourchette indiquée ; les chauffeurs '
+          'peuvent accepter ou faire une contre-offre.'
+    ),
+    (
+      'Comment payer ma course ?',
+      "En espèces au chauffeur, ou par Airtel Money / Moov Money depuis "
+          "l'application à la fin de la course."
+    ),
+    (
+      'Comment devenir chauffeur ?',
+      'Depuis votre profil, « Passer en mode chauffeur » : renseignez votre '
+          'véhicule puis envoyez les 5 pièces demandées (photo du véhicule, '
+          "plaque, carte grise, permis, carte d'identité). Votre dossier est "
+          "validé par l'équipe Moovi."
+    ),
+    (
+      'Pourquoi je ne peux pas me mettre en ligne ?',
+      'Votre dossier doit être validé et votre portefeuille ne doit pas être '
+          'bloqué (solde insuffisant pour la commission).'
+    ),
   ];
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFFF6F6F8),
-      appBar: _appBar('Assistance'),
-      body: ListView(children: [
+    return SettingsScaffold(
+      title: 'Assistance',
+      subtitle: 'Une question ? Notre équipe vous répond.',
+      children: [
         FutureBuilder<Map<String, dynamic>>(
-          future: ApiClient.instance.request('GET', '/api/support', authenticated: false),
+          future: _support,
           builder: (context, snap) {
-            final d = snap.data ?? const {};
+            if (snap.connectionState != ConnectionState.done) {
+              return const Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(
+                    child: CircularProgressIndicator(color: Colors.white)),
+              );
+            }
+            final d = snap.data ?? const <String, dynamic>{};
             final phone = d['phone']?.toString();
             final whatsapp = d['whatsapp']?.toString();
             final email = d['email']?.toString();
             final tiles = <Widget>[
-              if (whatsapp != null)
-                ListTile(
-                  leading: const Icon(Icons.chat, color: Color(0xFF25D366)),
-                  title: const Text('WhatsApp'),
-                  subtitle: Text(whatsapp),
+              if (whatsapp != null && whatsapp.isNotEmpty)
+                SettingsTile(
+                  icon: Icons.chat_rounded,
+                  title: 'WhatsApp',
+                  subtitle: whatsapp,
                   onTap: () => ContactService.open(context,
                       'https://wa.me/${whatsapp.replaceAll(RegExp(r'[^0-9]'), '')}'),
                 ),
-              if (phone != null)
-                ListTile(
-                  leading: const Icon(Icons.call, color: _orange),
-                  title: const Text('Appeler le service client'),
-                  subtitle: Text(phone),
+              if (phone != null && phone.isNotEmpty)
+                SettingsTile(
+                  icon: Icons.call_rounded,
+                  title: 'Appeler le service client',
+                  subtitle: phone,
                   onTap: () => ContactService.call(context, phone),
                 ),
-              if (email != null)
-                ListTile(
-                  leading: const Icon(Icons.mail_outline, color: _orange),
-                  title: const Text('E-mail'),
-                  subtitle: Text(email),
+              if (email != null && email.isNotEmpty)
+                SettingsTile(
+                  icon: Icons.mail_outline_rounded,
+                  title: 'E-mail',
+                  subtitle: email,
                   onTap: () => ContactService.open(context, 'mailto:$email'),
                 ),
             ];
-            if (snap.connectionState != ConnectionState.done) {
-              return const Padding(
-                padding: EdgeInsets.all(24),
-                child: Center(child: CircularProgressIndicator(color: _orange)),
-              );
-            }
             if (tiles.isEmpty) return const SizedBox.shrink();
-            return _section(tiles);
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 18),
+              child: SettingsCard(children: tiles),
+            );
           },
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 18, 20, 4),
-          child: Text('Questions fréquentes',
-              style: TextStyle(color: Colors.grey.shade700, fontWeight: FontWeight.w700)),
-        ),
-        _section([
-          for (final (q, a) in _faq)
-            ExpansionTile(
-              title: Text(q, style: const TextStyle(fontSize: 14)),
-              childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-              children: [Text(a, style: const TextStyle(color: Colors.black87))],
+        const Padding(
+          padding: EdgeInsets.fromLTRB(4, 0, 4, 10),
+          child: Text(
+            'Questions fréquentes',
+            style: TextStyle(
+              fontSize: 17,
+              fontWeight: FontWeight.w700,
+              color: Colors.white,
             ),
-        ]),
-        const SizedBox(height: 24),
-      ]),
+          ),
+        ),
+        Container(
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(24),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Theme(
+            data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+            child: Column(
+              children: [
+                for (final (q, a) in _faq)
+                  ExpansionTile(
+                    iconColor: MooviGradient.end,
+                    collapsedIconColor: kMooviInk,
+                    title: Text(
+                      q,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: kMooviInk,
+                      ),
+                    ),
+                    childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                    children: [
+                      Text(
+                        a,
+                        style: TextStyle(
+                          fontSize: 13,
+                          height: 1.4,
+                          color: kMooviInk.withValues(alpha: 0.8),
+                        ),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
 
-/// Véhicule du chauffeur et état de validation du dossier.
+/// Véhicule du chauffeur et état de validation du dossier
+/// (`GET /api/drivers/me`).
 class VehicleInfoPage extends StatefulWidget {
   const VehicleInfoPage({super.key});
 
@@ -266,75 +208,134 @@ class VehicleInfoPage extends StatefulWidget {
 
 class _VehicleInfoPageState extends State<VehicleInfoPage> {
   // Créé une fois (et non à chaque reconstruction de l'écran).
-  late final Future<Map<String, dynamic>?> _driver =
+  late Future<Map<String, dynamic>?> _driver =
       DriverService.instance.getMyDriver();
 
   static const _status = {
-    'approved': ('Validé', Color(0xFF2E7D32)),
-    'pending': ('En attente de validation', Color(0xFFB26A00)),
-    'rejected': ('Refusé', Colors.red),
+    'approved': ('Validé', Color(0xFF1FA45B)),
+    'pending': ('En attente de validation', Color(0xFFE07B00)),
+    'rejected': ('Refusé', Color(0xFFC62828)),
   };
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFFF6F6F8),
-      appBar: _appBar('Informations du véhicule'),
-      body: FutureBuilder<Map<String, dynamic>?>(
-        future: _driver,
-        builder: (context, snap) {
-          if (snap.connectionState != ConnectionState.done) {
-            return const Center(child: CircularProgressIndicator(color: _orange));
-          }
-          final d = snap.data;
-          if (d == null) {
-            return const Center(child: Text('Profil chauffeur introuvable'));
-          }
-          final v = d['vehicle'] is Map
-              ? Map<String, dynamic>.from(d['vehicle'] as Map)
-              : <String, dynamic>{};
-          final status = _status[d['verificationStatus']] ??
-              (d['verificationStatus']?.toString() ?? '—', Colors.grey);
-          final docs = d['documents'] is Map ? d['documents'] as Map : const {};
-          String val(dynamic x) =>
-              (x == null || x.toString().isEmpty) ? '—' : x.toString();
-          return ListView(children: [
-            _section([
-              ListTile(
-                leading: Icon(d['vehicleType'] == 'moto'
-                    ? Icons.two_wheeler
-                    : Icons.directions_car_filled_outlined),
-                title: Text('${val(v['brand'])} ${v['model'] ?? ''}',
-                    style: const TextStyle(fontWeight: FontWeight.w700)),
-                subtitle: Text(val(d['vehicleType'])),
-              ),
-              ListTile(title: const Text('Couleur'), trailing: Text(val(v['color']))),
-              ListTile(title: const Text('Plaque'), trailing: Text(val(d['plate']))),
-            ]),
-            _section([
-              ListTile(
-                title: const Text('Statut du dossier'),
-                trailing: Text(status.$1,
-                    style: TextStyle(color: status.$2, fontWeight: FontWeight.w700)),
-              ),
-              if (docs.isNotEmpty)
-                ListTile(
-                  title: const Text('Documents'),
-                  trailing: Text(
-                      '${docs['verified'] ?? 0} validés / ${docs['total'] ?? 0}'),
+    return SettingsScaffold(
+      title: 'Mon véhicule',
+      children: [
+        FutureBuilder<Map<String, dynamic>?>(
+          future: _driver,
+          builder: (context, snap) {
+            if (snap.connectionState != ConnectionState.done) {
+              return const Padding(
+                padding: EdgeInsets.all(32),
+                child: Center(
+                    child: CircularProgressIndicator(color: Colors.white)),
+              );
+            }
+            if (snap.hasError) {
+              return Column(
+                children: [
+                  Text(errorMessage(snap.error!),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.white)),
+                  TextButton(
+                    onPressed: () => setState(
+                        () => _driver = DriverService.instance.getMyDriver()),
+                    style: TextButton.styleFrom(foregroundColor: Colors.white),
+                    child: const Text('Réessayer'),
+                  ),
+                ],
+              );
+            }
+            final d = snap.data;
+            if (d == null) {
+              return const Text('Profil chauffeur introuvable.',
+                  style: TextStyle(color: Colors.white));
+            }
+            final v = d['vehicle'] is Map
+                ? Map<String, dynamic>.from(d['vehicle'] as Map)
+                : <String, dynamic>{};
+            final status = _status[d['verificationStatus']] ??
+                (d['verificationStatus']?.toString() ?? '—', kMooviInk);
+            final docs = d['documents'] is Map
+                ? d['documents'] as Map
+                : const <String, dynamic>{};
+            String val(dynamic x) =>
+                (x == null || x.toString().isEmpty) ? '—' : x.toString();
+            final isMoto = d['vehicleType'] == 'moto';
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SettingsCard(
+                  children: [
+                    SettingsTile(
+                      icon: isMoto
+                          ? Icons.two_wheeler_rounded
+                          : Icons.directions_car_rounded,
+                      title: '${val(v['brand'])} ${v['model'] ?? ''}'.trim(),
+                      subtitle: isMoto ? 'Moto' : 'Voiture',
+                      showChevron: false,
+                    ),
+                    SettingsTile(
+                      icon: Icons.palette_outlined,
+                      title: 'Couleur',
+                      trailingText: val(v['color']),
+                      showChevron: false,
+                    ),
+                    SettingsTile(
+                      icon: Icons.workspace_premium_outlined,
+                      title: 'Plaque',
+                      trailingText: val(v['plate'] ?? d['plate']),
+                      showChevron: false,
+                    ),
+                  ],
                 ),
-            ]),
-            const Padding(
-              padding: EdgeInsets.all(20),
-              child: Text(
-                'Pour changer de véhicule, contactez l\'assistance : '
-                'le nouveau véhicule doit être validé avant de reprendre des courses.',
-                style: TextStyle(color: Colors.grey),
-              ),
-            ),
-          ]);
-        },
-      ),
+                const SizedBox(height: 16),
+                SettingsCard(
+                  children: [
+                    SettingsTile(
+                      icon: Icons.verified_user_rounded,
+                      title: 'Statut du dossier',
+                      trailing: Text(
+                        status.$1,
+                        style: TextStyle(
+                          color: status.$2,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                    SettingsTile(
+                      icon: Icons.folder_open_rounded,
+                      title: 'Mes documents',
+                      subtitle: docs.isEmpty
+                          ? null
+                          : '${docs['uploaded'] ?? 0}/${docs['total'] ?? 5} envoyés · '
+                              '${docs['verified'] ?? 0} vérifiés',
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                            builder: (_) => const DriverVerificationPage()),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  "Pour changer de véhicule, contactez l'assistance : le "
+                  'nouveau véhicule doit être validé avant de reprendre des '
+                  'courses.',
+                  style: TextStyle(
+                    fontSize: 13,
+                    height: 1.4,
+                    color: Colors.white.withValues(alpha: 0.85),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ],
     );
   }
 }

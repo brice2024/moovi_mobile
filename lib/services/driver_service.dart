@@ -8,12 +8,22 @@ import 'Auth.dart';
 import 'api_client.dart';
 import 'realtime_service.dart';
 
+/// Les 5 pièces du dossier chauffeur (voiture et moto), dans l'ordre
+/// d'affichage : `POST /api/drivers/me/documents/<type>`.
+const List<String> kDriverDocumentTypes = [
+  'vehicle',
+  'plate',
+  'registration',
+  'license',
+  'id_card',
+];
+
 /// Accès chauffeur & courses via l'API Moovi (remplace Firestore).
 ///
 /// Les anciens `snapshots()` Firestore sont remplacés par des flux temps réel
 /// ([liveApi]) : rechargés à chaque événement Socket.IO de l'API, avec une
 /// interrogation périodique de secours si le socket est coupé. La logique métier
-/// sensible (commission 15 %, crédit du portefeuille, attribution atomique
+/// sensible (commission Moovi, crédit du portefeuille, attribution atomique
 /// d'une course) est exécutée par le serveur.
 class DriverService {
   DriverService._();
@@ -49,8 +59,11 @@ class DriverService {
     return driver != null;
   }
 
-  /// Inscription / mise à jour du véhicule avec tous les documents en une
-  /// seule requête multipart (`POST /api/drivers/register`).
+  /// Inscription / mise à jour du véhicule (`POST /api/drivers/register`) :
+  /// type (voiture | moto), marque, modèle, couleur et plaque. Les pièces du
+  /// dossier sont envoyées ensuite, une par une, depuis l'écran
+  /// « Vérification Chauffeur » ([uploadDocument]) ; [documents] reste
+  /// optionnel.
   Future<Map<String, dynamic>> registerVehicle({
     required String vehicleType,
     required String brand,
@@ -97,10 +110,19 @@ class DriverService {
       );
 
   /// (Ré)envoi d'un document (`POST /api/drivers/me/documents/{type}`).
+  /// Réponse : `{document, documentsSummary, verificationStatus}` ; le
+  /// serveur remet `submittedAt` à null (dossier à soumettre de nouveau).
   Future<Map<String, dynamic>> uploadDocument(
           String docType, List<int> bytes, String filename) =>
       _api.upload('/api/drivers/me/documents/$docType',
           files: [UploadFile('file', bytes, filename)]);
+
+  /// Soumet le dossier complet à l'examen
+  /// (`POST /api/drivers/me/documents/submit`) : même contenu que
+  /// [getDocuments], avec `submittedAt` renseigné. Lève [ApiException]
+  /// `DOCUMENTS_INCOMPLETE` (422, `details.missing` / `details.rejected`).
+  Future<Map<String, dynamic>> submitDocuments() =>
+      _api.request('POST', '/api/drivers/me/documents/submit');
 
   // ───────────────────────────────────────────────────────────────────────
   // DISPONIBILITÉ & POSITION
@@ -256,7 +278,9 @@ class DriverService {
           'driver:offline',
           'driver:verification_updated',
         },
-        safety: const Duration(seconds: 20),
+        // Interrogation rapide uniquement socket coupé (limites de débit).
+        fallback: const Duration(seconds: 6),
+        safety: const Duration(seconds: 30),
       );
 
   Future<Map<String, dynamic>> getRide(String rideId) =>
@@ -265,8 +289,10 @@ class DriverService {
   /// Écoute une course spécifique (statut, paiement, position du chauffeur).
   /// Statut, paiement et annulation sont rechargés à chaque événement ; la
   /// position du chauffeur (`ride:driver_location`) est appliquée directement.
+  /// [interval] : interrogation de secours tant que le socket est coupé
+  /// (au moins 6 s, limites de débit de l'API).
   Stream<Map<String, dynamic>> streamRide(String rideId,
-          {Duration interval = const Duration(seconds: 4)}) =>
+          {Duration interval = const Duration(seconds: 6)}) =>
       liveApi(
         () => getRide(rideId),
         rideId: rideId,
@@ -292,16 +318,27 @@ class DriverService {
             },
           };
         },
-        fallback: interval,
-        safety: const Duration(seconds: 20),
+        fallback: interval < const Duration(seconds: 6)
+            ? const Duration(seconds: 6)
+            : interval,
+        safety: const Duration(seconds: 30),
       );
 
-  /// Course active de l'utilisateur (`role` : passenger | driver).
-  Future<Map<String, dynamic>?> getActiveRide({String? role}) async {
+  /// Course active de l'utilisateur (`role` : passenger | driver). Une course
+  /// programmée dont l'heure n'approche pas encore n'en fait pas partie.
+  Future<Map<String, dynamic>?> getActiveRide({String? role}) async =>
+      (await getActiveAndScheduledRide(role: role)).ride;
+
+  /// `GET /api/rides/active` : `ride` = course en cours (immédiate, ou
+  /// programmée dont l'heure approche, ou terminée non réglée) ;
+  /// `scheduledRide` = prochaine course programmée à venir (sinon null).
+  Future<({Map<String, dynamic>? ride, Map<String, dynamic>? scheduledRide})>
+      getActiveAndScheduledRide({String? role}) async {
     final data =
         await _api.request('GET', '/api/rides/active', query: {'role': role});
-    final ride = data['ride'];
-    return ride is Map ? Map<String, dynamic>.from(ride) : null;
+    Map<String, dynamic>? asMap(Object? v) =>
+        v is Map ? Map<String, dynamic>.from(v) : null;
+    return (ride: asMap(data['ride']), scheduledRide: asMap(data['scheduledRide']));
   }
 
   /// Propositions des chauffeurs pour une course donnée.
@@ -323,8 +360,8 @@ class DriverService {
           'ride:expired',
         },
         where: (e) => e.rideId == rideId,
-        fallback: const Duration(seconds: 3),
-        safety: const Duration(seconds: 20),
+        fallback: const Duration(seconds: 6),
+        safety: const Duration(seconds: 30),
       );
 
   /// Envoie ou met à jour l'offre du chauffeur connecté. Le nom, le véhicule,
@@ -383,7 +420,7 @@ class DriverService {
       });
 
   /// Le chauffeur confirme l'encaissement en espèces. L'API marque la course
-  /// payée et prélève atomiquement la commission Moovi (15 %) du portefeuille.
+  /// payée et prélève atomiquement la commission Moovi du portefeuille.
   Future<Map<String, dynamic>> confirmCashPayment(String rideId) =>
       _api.request('POST', '/api/rides/$rideId/pay/cash');
 
@@ -391,20 +428,53 @@ class DriverService {
   // PORTEFEUILLE CHAUFFEUR & COMMISSIONS MOOVI
   // ───────────────────────────────────────────────────────────────────────
 
-  /// Solde, état de blocage et transactions (`GET /api/wallet`).
-  Future<Map<String, dynamic>> getWallet({int perPage = 30}) =>
-      _api.request('GET', '/api/wallet', query: {'perPage': perPage});
+  /// Solde, état de blocage et transactions (`GET /api/wallet`), du plus
+  /// récent au plus ancien. L'API limite [perPage] à 50.
+  Future<Map<String, dynamic>> getWallet({int perPage = 30, int page = 1}) =>
+      _api.request('GET', '/api/wallet', query: {
+        'perPage': perPage,
+        if (page > 1) 'page': page,
+      });
 
-  /// Écoute le portefeuille du chauffeur connecté.
-  Stream<Map<String, dynamic>> streamDriverWallet() => liveApi(
-        getWallet,
+  /// Portefeuille avec toutes les transactions depuis [since] (pages
+  /// successives, au plus [maxPages] requêtes) : sert au graphique des gains.
+  Future<Map<String, dynamic>> getWalletSince(DateTime since,
+      {int maxPages = 6}) async {
+    final first = await getWallet(perPage: 50);
+    final transactions = _list(first['transactions']);
+    final pagination = first['pagination'];
+    final pages =
+        (pagination is Map ? asNum(pagination['pages']) : null)?.toInt() ?? 1;
+    var page = 1;
+    while (page < pages && page < maxPages && transactions.isNotEmpty) {
+      final oldest = asDate(transactions.last['createdAt']);
+      if (oldest == null || oldest.isBefore(since)) break;
+      page++;
+      final more = _list((await getWallet(perPage: 50, page: page))['transactions']);
+      if (more.isEmpty) break;
+      transactions.addAll(more);
+    }
+    return {...first, 'transactions': transactions};
+  }
+
+  /// Écoute le portefeuille du chauffeur connecté. Avec [since], charge toutes
+  /// les transactions depuis cette date ([getWalletSince]).
+  Stream<Map<String, dynamic>> streamDriverWallet({DateTime? since}) => liveApi(
+        since == null ? getWallet : () => getWalletSince(since),
         events: const {'wallet:updated', 'ride:paid'},
-        fallback: const Duration(seconds: 8),
+        fallback: const Duration(seconds: 10),
+        safety: const Duration(seconds: 60),
       );
 
-  /// Historique des courses et revenus du chauffeur.
-  Future<Map<String, dynamic>> getMyDriverRides({int perPage = 20}) =>
-      _api.request('GET', '/api/drivers/me/rides', query: {'perPage': perPage});
+  /// Historique des courses du chauffeur et revenus (`statistics` : today,
+  /// thisWeek, thisMonth → ridesCount, grossRevenue, commission, netRevenue).
+  Future<Map<String, dynamic>> getMyDriverRides(
+          {int perPage = 20, int page = 1, String? status}) =>
+      _api.request('GET', '/api/drivers/me/rides', query: {
+        'perPage': perPage,
+        if (page > 1) 'page': page,
+        if (status != null) 'status': status,
+      });
 
   List<Map<String, dynamic>> _list(dynamic value) => (value as List? ?? const [])
       .map((e) => Map<String, dynamic>.from(e as Map))

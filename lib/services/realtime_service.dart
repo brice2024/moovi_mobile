@@ -22,7 +22,8 @@ class RealtimeEvent {
 ///
 /// - se connecte dès qu'un utilisateur est en session et se coupe à la
 ///   déconnexion ;
-/// - renouvelle le jeton d'accès si le serveur refuse la connexion ;
+/// - renouvelle le jeton d'accès si le serveur refuse la connexion, ou s'il
+///   expire en cours de connexion (`TOKEN_EXPIRED` → `auth:refresh`) ;
 /// - se réabonne aux courses suivies après chaque reconnexion.
 ///
 /// Les écrans n'écoutent pas directement le socket : ils passent par
@@ -39,6 +40,9 @@ class RealtimeService {
   StreamSubscription<AppUser?>? _sessionSub;
   Timer? _retryTimer;
   int _retries = 0;
+
+  /// Renouvellement du jeton du socket en cours (un seul à la fois).
+  bool _renewingToken = false;
 
   /// Vrai quand le socket est connecté et authentifié.
   final ValueNotifier<bool> connected = ValueNotifier(false);
@@ -106,6 +110,14 @@ class RealtimeService {
           : (data is List && data.isNotEmpty && data.first is Map)
               ? Map<String, dynamic>.from(data.first as Map)
               : <String, dynamic>{};
+      if (event == 'error' && payload['code'] == 'TOKEN_EXPIRED') {
+        unawaited(_renewSocketToken(socket));
+      } else if (event == 'auth:refreshed') {
+        // `join_ride` a pu être refusé pendant l'expiration : on se réabonne.
+        for (final rideId in _rides.keys) {
+          socket.emit('join_ride', {'rideId': rideId});
+        }
+      }
       _events.add(RealtimeEvent(event, payload));
     });
 
@@ -127,6 +139,32 @@ class RealtimeService {
       if (ApiClient.instance.accessToken == null) return;
       socket.connect();
     });
+  }
+
+  /// Le serveur revalide le jeton sur `join_ride`, `driver:go_online`,
+  /// `driver:location_update` et `ping` : une fois expiré, il répond
+  /// `error` {code: TOKEN_EXPIRED}. On renouvelle le jeton d'accès puis on le
+  /// transmet par `auth:refresh` (réponse `auth:refreshed`), sans se
+  /// reconnecter. Renouvellement impossible : déconnexion, comme pour l'API.
+  Future<void> _renewSocketToken(io.Socket socket) async {
+    if (_renewingToken) return;
+    _renewingToken = true;
+    try {
+      final api = ApiClient.instance;
+      final previous = api.accessToken;
+      final refreshed = await api.refreshAccessToken();
+      if (_socket != socket) return;
+      final token = api.accessToken;
+      if (!refreshed || token == null) {
+        api.onSessionExpired?.call();
+        return;
+      }
+      // Réseau indisponible (jeton inchangé) : nouvel essai au prochain refus.
+      if (token == previous || !socket.connected) return;
+      socket.emit('auth:refresh', {'token': token});
+    } finally {
+      _renewingToken = false;
+    }
   }
 
   void disconnect() {
@@ -168,14 +206,22 @@ class RealtimeService {
   }
 }
 
+/// Intervalle minimum de l'interrogation de secours (socket coupé) : les
+/// routes de course de l'API sont limitées à 30 requêtes / minute.
+const kMinPollingFallback = Duration(seconds: 6);
+
+/// Intervalle minimum du filet de sécurité quand le socket est connecté.
+const kMinPollingSafety = Duration(seconds: 20);
+
 /// Flux de données « temps réel » adossé à l'API.
 ///
 /// Charge [fetch] à l'abonnement, puis le recharge :
 /// - à chaque événement Socket.IO dont le nom est dans [events] et qui passe
 ///   [where] (regroupés sur 300 ms) ;
 /// - à chaque reconnexion du socket ;
-/// - périodiquement en secours : [fallback] tant que le socket est coupé,
-///   [safety] quand il est connecté (filet de sécurité, ex. événement manqué).
+/// - périodiquement en secours : [fallback] (6 s minimum) tant que le socket
+///   est coupé, [safety] (20 s minimum) quand il est connecté (filet de
+///   sécurité, ex. événement manqué).
 ///
 /// [rideId] abonne le socket à la room de la course pendant l'écoute.
 /// [onEvent] permet d'appliquer un événement localement sans requête
@@ -221,9 +267,15 @@ Stream<T> liveApi<T>(
     }
   }
 
+  // Bornes basses : un appelant ne peut pas interroger l'API plus souvent.
+  final fallbackEvery =
+      fallback < kMinPollingFallback ? kMinPollingFallback : fallback;
+  final safetyEvery = safety < kMinPollingSafety ? kMinPollingSafety : safety;
+
   void schedulePoll() {
     poll?.cancel();
-    poll = Timer.periodic(rt.connected.value ? safety : fallback, (_) => load());
+    poll = Timer.periodic(
+        rt.connected.value ? safetyEvery : fallbackEvery, (_) => load());
   }
 
   void onConnectionChange() => schedulePoll();

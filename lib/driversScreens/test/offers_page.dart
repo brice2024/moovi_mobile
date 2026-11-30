@@ -6,6 +6,7 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 import '../../services/api_client.dart';
 import '../../services/driver_service.dart';
 import '../../services/realtime_service.dart';
+import '../DriverDocsVerificationPage.dart';
 import 'active_ride_page.dart';
 import 'driver_theme.dart';
 import 'ride_offer.dart';
@@ -42,10 +43,42 @@ class _OffersPageState extends State<OffersPage> {
   Stream<List<Map<String, dynamic>>>? _rides;
 
   Stream<List<Map<String, dynamic>>> _newRidesStream() =>
-      DriverService.instance.availableRidesStream(
-        latitude: () => _driverLocation?.latitude,
-        longitude: () => _driverLocation?.longitude,
+      DriverService.instance
+          .availableRidesStream(
+            latitude: () => _driverLocation?.latitude,
+            longitude: () => _driverLocation?.longitude,
+          )
+          // Dossier non validé : écran de vérification au lieu d'une liste
+          // vide ou d'un message d'erreur.
+          .handleError((Object _) => _openVerification(), test: _isNotVerified);
+
+  /// Dossier chauffeur non validé : `DRIVER_NOT_VERIFIED`, ou 403 sans code
+  /// connu sur `/api/rides/available`.
+  static bool _isNotVerified(dynamic e) =>
+      e is ApiException &&
+      (e.code == 'DRIVER_NOT_VERIFIED' ||
+          (e.statusCode == 403 &&
+              !const {'WALLET_BLOCKED', 'ACCOUNT_DISABLED', 'DRIVER_NOT_REGISTERED'}
+                  .contains(e.code)));
+
+  bool _openingVerification = false;
+
+  /// Remplace l'espace chauffeur par l'écran « Vérification Chauffeur ».
+  void _openVerification() {
+    if (_openingVerification || !mounted) return;
+    _openingVerification = true;
+    DriverService.instance.stopLocationHeartbeat();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text(
+            'Votre dossier chauffeur doit être validé avant de recevoir des courses.'),
+      ));
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(builder: (_) => const DriverVerificationPage()),
       );
+    });
+  }
 
   bool _openingActiveRide = false;
 
@@ -82,6 +115,8 @@ class _OffersPageState extends State<OffersPage> {
         .on(const {'driver:offline', 'driver:availability_changed'})
         .where((e) =>
             e.data['isAvailable'] == false &&
+            // En course : indisponible mais pas « hors ligne ».
+            e.data['reason'] != 'on_ride' &&
             e.data['driverId']?.toString() == _driverId)
         .listen((e) {
       if (!mounted || !_isOnline || _switching) return;
@@ -179,11 +214,15 @@ class _OffersPageState extends State<OffersPage> {
     try {
       // Notifications système : nouvelles courses reçues en arrière-plan.
       if (online) await LocalNotifications.instance.requestPermission();
-      await DriverService.instance.setAvailability(
+      final result = await DriverService.instance.setAvailability(
         isOnline: online,
         latitude: loc.latitude,
         longitude: loc.longitude,
       );
+      // En course, l'API répond {isAvailable: false, onRide: true} : le
+      // chauffeur repassera en ligne automatiquement à la fin, ce n'est pas
+      // un passage hors ligne.
+      final onRide = online && result['onRide'] == true;
       if (!mounted) {
         // L'espace chauffeur a été quitté pendant la requête.
         if (online) {
@@ -201,9 +240,11 @@ class _OffersPageState extends State<OffersPage> {
       if (!silent) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(online
-                ? 'Vous êtes maintenant EN LIGNE'
-                : 'Vous êtes HORS LIGNE'),
+            content: Text(onRide
+                ? 'Course en cours : vous repasserez EN LIGNE automatiquement à la fin.'
+                : online
+                    ? 'Vous êtes maintenant EN LIGNE'
+                    : 'Vous êtes HORS LIGNE'),
             duration: const Duration(seconds: 2),
           ),
         );
@@ -215,6 +256,10 @@ class _OffersPageState extends State<OffersPage> {
         _isOnline = false;
         _rides = null;
       });
+      if (_isNotVerified(e)) {
+        _openVerification();
+        return;
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(e.message), backgroundColor: Colors.red),
       );
@@ -581,6 +626,13 @@ class OfferCard extends StatelessWidget {
                   style: const TextStyle(fontSize: 20, color: MooviColors.orange, fontWeight: FontWeight.w800)),
             ]),
           ]),
+          if (offer.scheduledAt != null) ...[
+            const SizedBox(height: 6),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: ScheduledBadge(offer.scheduledAt!, compact: true),
+            ),
+          ],
           const SizedBox(height: 8),
           RouteLine(from: offer.from, to: offer.to),
           const SizedBox(height: 12),

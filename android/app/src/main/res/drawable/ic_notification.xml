@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Petite icône des notifications (barre d'état) : symbole « oo » de Moovi
+     en silhouette blanche, trous réellement transparents (Android n'utilise
+     que la couche alpha). Utilisée par les notifications locales et par FCM
+     (meta-data default_notification_icon du manifeste). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="66"
+    android:viewportHeight="66">
+    <group android:translateY="13">
+        <!-- Disques parcourus dans un sens, trous dans l'autre (règle nonZero). -->
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M0,20 a20,20 0 1,0 40,0 a20,20 0 1,0 -40,0 Z M26,20 a20,20 0 1,0 40,0 a20,20 0 1,0 -40,0 Z M13.6,20 a6.4,6.4 0 1,1 12.8,0 a6.4,6.4 0 1,1 -12.8,0 Z M39.6,20 a6.4,6.4 0 1,1 12.8,0 a6.4,6.4 0 1,1 -12.8,0 Z" />
+    </group>
+</vector>
