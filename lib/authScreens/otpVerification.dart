@@ -552,6 +552,14 @@ class _VerifyButtonState extends State<_VerifyButton> {
 
 /// Saisie du prénom et du nom d'un nouveau compte.
 ///
+/// Ouvre la fenêtre « Bienvenue » (prénom obligatoire, nom facultatif) pour un
+/// nouveau compte. Utilisée aussi par la connexion par numéro seul.
+Future<void> showNameDialog(BuildContext context) => showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const _NameDialog(),
+    );
+
 /// Les champs appartiennent à ce widget et sont libérés dans [dispose], une
 /// fois la fenêtre réellement retirée (après son animation de fermeture).
 class _NameDialog extends StatefulWidget {

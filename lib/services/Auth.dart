@@ -86,6 +86,14 @@ class AuthService {
         body: {'phoneNumber': _pendingPhone, 'code': code}));
   }
 
+  /// TEMPORAIRE (validation des stores) : connexion par numéro seul, sans
+  /// code de vérification (`POST /api/auth/phone-login`). Refusée par l'API
+  /// si PHONE_LOGIN_WITHOUT_OTP n'est pas activé sur le serveur.
+  Future<AppUser> phoneLogin(String phoneNumber) async {
+    return _apply(await ApiClient.instance.request('POST', '/api/auth/phone-login',
+        authenticated: false, body: {'phoneNumber': phoneNumber}));
+  }
+
   Future<bool> verifyOTP(String code) async {
     try {
       await verifyOTPOrThrow(code);

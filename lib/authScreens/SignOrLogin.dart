@@ -48,6 +48,15 @@ class MooviWhiteLogo extends StatelessWidget {
   }
 }
 
+/// Connexion par code de vérification (OTP).
+///
+/// TEMPORAIRE : `false` tant que l'envoi des codes (WAHA) n'est pas en place,
+/// pour la validation Play Store / App Store. La connexion se fait alors par
+/// numéro seul (`/api/auth/phone-login`, à activer sur le serveur avec
+/// PHONE_LOGIN_WITHOUT_OTP=true). Pour réactiver l'OTP : passer à `true`,
+/// publier la nouvelle version, puis mettre PHONE_LOGIN_WITHOUT_OTP=false.
+const bool kOtpEnabled = false;
+
 class Signorlogin extends StatefulWidget {
   const Signorlogin({super.key});
 
@@ -76,6 +85,10 @@ class _SignorloginState extends State<Signorlogin> {
     if (!isPhoneValid) return;
 
     final phoneNumber = _phoneController.text.replaceAll(RegExp(r'\s'), '');
+    if (!kOtpEnabled) {
+      await _loginWithoutOtp(_countryCode + phoneNumber);
+      return;
+    }
     setState(() => _sending = true);
     try {
       //envoyer un code de vérification au numéro (POST /api/auth/otp/send)
@@ -101,6 +114,25 @@ class _SignorloginState extends State<Signorlogin> {
         ),
       ),
     );
+  }
+
+  /// Connexion par numéro seul (temporaire, voir [kOtpEnabled]).
+  Future<void> _loginWithoutOtp(String fullNumber) async {
+    // Dès que l'utilisateur est connecté, l'AuthWrapper remplace cet écran par
+    // l'accueil : la fenêtre « Bienvenue » s'ouvre donc via le Navigator racine.
+    final navigator = Navigator.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _sending = true);
+    try {
+      final user = await AuthService.instance.phoneLogin(fullNumber);
+      if (user.firstName.trim().isEmpty && navigator.mounted) {
+        await showNameDialog(navigator.context);
+      }
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(errorMessage(e))));
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
   }
 
   @override
@@ -131,7 +163,9 @@ class _SignorloginState extends State<Signorlogin> {
                   ),
                   const SizedBox(height: 10),
                   const Text(
-                    "Un code de vérification vous sera envoyé par SMS.",
+                    kOtpEnabled
+                        ? "Un code de vérification vous sera envoyé par SMS."
+                        : "Entrez votre numéro pour vous connecter ou créer un compte.",
                     style: TextStyle(
                       color: Colors.white,
                       fontSize: 15,
