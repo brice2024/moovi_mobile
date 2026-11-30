@@ -1,12 +1,15 @@
 import 'dart:math' as math;
 
 import 'package:fl_chart/fl_chart.dart';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:moovi/widgets/moovi_scaffold.dart';
 
 import '../../services/api_client.dart';
 import '../../services/driver_service.dart';
-import '../../widgets/UserbottomNavBar.dart';
+import '../../services/realtime_service.dart' show LiveRefresh;
+import '../../widgets/moovi_refresh.dart';
+import '../../widgets/user_bottom_nav_bar.dart';
 import 'driver_wallet_history_page.dart';
 import 'moovi_format.dart';
 import 'recharge_wallet_sheet.dart';
@@ -50,11 +53,13 @@ class DriverWalletPage extends StatefulWidget {
 
 class _DriverWalletPageState extends State<DriverWalletPage> {
   WalletPeriod _period = WalletPeriod.week;
+  final _refresh = LiveRefresh();
   late Stream<Map<String, dynamic>> _wallet = _open();
 
   /// Charge toutes les transactions de la période affichée par le graphique.
-  Stream<Map<String, dynamic>> _open() => DriverService.instance
-      .streamDriverWallet(since: _period.start(DateTime.now()));
+  Stream<Map<String, dynamic>> _open() =>
+      DriverService.instance.streamDriverWallet(
+          since: _period.start(DateTime.now()), refresh: _refresh);
 
   void _setPeriod(WalletPeriod period) {
     if (period == _period) return;
@@ -78,22 +83,27 @@ class _DriverWalletPageState extends State<DriverWalletPage> {
               else
                 const MooviHeader(title: 'Mon Wallet'),
               Expanded(
-                child: StreamBuilder<Map<String, dynamic>>(
-                  stream: _wallet,
-                  builder: (context, snap) {
-                    if (snap.hasError && !snap.hasData) {
-                      return _ErrorState(
-                        message: errorMessage(snap.error!),
-                        onRetry: () => setState(() => _wallet = _open()),
-                      );
-                    }
-                    if (!snap.hasData) {
-                      return const Center(
-                        child: CircularProgressIndicator(color: Colors.white),
-                      );
-                    }
-                    return _buildContent(snap.data!);
-                  },
+                child: MooviRefresh(
+                  onRefresh: _refresh.call,
+                  child: StreamBuilder<Map<String, dynamic>>(
+                    stream: _wallet,
+                    builder: (context, snap) {
+                      if (snap.hasError && !snap.hasData) {
+                        return RefreshableFill(
+                          child: _ErrorState(
+                            message: errorMessage(snap.error!),
+                            onRetry: () => setState(() => _wallet = _open()),
+                          ),
+                        );
+                      }
+                      if (!snap.hasData) {
+                        return const Center(
+                          child: CircularProgressIndicator(color: Colors.white),
+                        );
+                      }
+                      return _buildContent(snap.data!);
+                    },
+                  ),
                 ),
               ),
             ],
@@ -114,6 +124,7 @@ class _DriverWalletPageState extends State<DriverWalletPage> {
     final rate = walletCommissionRate(data, txs);
 
     return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: EdgeInsets.fromLTRB(
         20,
         0,

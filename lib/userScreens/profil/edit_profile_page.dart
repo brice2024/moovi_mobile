@@ -1,8 +1,9 @@
 import 'dart:io';
 
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
-import '../../services/Auth.dart';
+import '../../services/auth.dart';
 import '../../services/api_client.dart';
 import '../../theme/app_colors.dart';
 import 'profile_avatar.dart';
@@ -178,6 +179,19 @@ class _EditProfilePageState extends State<EditProfilePage> {
           ...user,
           ...await ApiClient.instance.request('DELETE', '/api/users/me/avatar'),
         };
+      }
+
+      // Nouvelle photo : la télécharger tant que le bouton affiche encore son
+      // loader, pour qu'elle apparaisse immédiatement sur la page PROFIL.
+      final newPhotoUrl = user['photoUrl']?.toString();
+      if (_newPhoto != null && newPhotoUrl != null && newPhotoUrl.isNotEmpty) {
+        if (!mounted) return;
+        try {
+          await precacheImage(NetworkImage(newPhotoUrl), context)
+              .timeout(const Duration(seconds: 15));
+        } catch (_) {
+          // Réseau lent : l'avatar affichera son propre loader.
+        }
       }
 
       AuthService.instance.updateUserFromJson(user);

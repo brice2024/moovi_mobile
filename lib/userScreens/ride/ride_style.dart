@@ -1,3 +1,4 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 /// Couleurs du parcours « course client » (maquettes 9 à 16).

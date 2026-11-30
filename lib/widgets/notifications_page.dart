@@ -1,7 +1,8 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:moovi/widgets/moovi_scaffold.dart';
 
-import '../driversScreens/DriverDocsVerificationPage.dart';
+import '../driversScreens/driver_docs_verification_page.dart';
 import '../driversScreens/wallet/driver_wallet_page.dart';
 import '../services/api_client.dart';
 import '../services/messaging_service.dart';
@@ -30,7 +31,6 @@ class _NotificationsPageState extends State<NotificationsPage> {
       case 'ride_paid':
       case 'wallet_recharged':
       case 'wallet_adjustment':
-      case 'referral_reward':
         return Icons.account_balance_wallet_rounded;
       case 'document_reviewed':
       case 'driver_verification':

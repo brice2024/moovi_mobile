@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 
-import 'Auth.dart';
+import 'auth.dart';
 import 'api_client.dart';
 import 'realtime_service.dart';
 
@@ -459,8 +459,11 @@ class DriverService {
 
   /// Écoute le portefeuille du chauffeur connecté. Avec [since], charge toutes
   /// les transactions depuis cette date ([getWalletSince]).
-  Stream<Map<String, dynamic>> streamDriverWallet({DateTime? since}) => liveApi(
+  Stream<Map<String, dynamic>> streamDriverWallet(
+          {DateTime? since, LiveRefresh? refresh}) =>
+      liveApi(
         since == null ? getWallet : () => getWalletSince(since),
+        refresh: refresh,
         events: const {'wallet:updated', 'ride:paid'},
         fallback: const Duration(seconds: 10),
         safety: const Duration(seconds: 60),

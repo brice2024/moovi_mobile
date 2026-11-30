@@ -1,11 +1,12 @@
 import 'dart:async';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import '../../services/contact_service.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import '../../functions.dart';
 import '../../services/api_client.dart';
 import '../../services/driver_service.dart';
-import '../../services/itinéraire/DirectionsService.dart';
+import '../../services/itinéraire/directions_service.dart';
 import 'driver_theme.dart';
 import 'ride_offer.dart';
 
@@ -43,7 +44,7 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
 
   int get finalPrice => widget.agreedPrice ?? widget.offer.price;
 
-  /// Montant réellement à encaisser (après réduction promo/parrainage financée par Moovi).
+  /// Montant réellement à encaisser (après une éventuelle réduction financée par Moovi).
   int get amountToCollect => _amountDue ?? finalPrice;
 
   static ActiveRideStep _stepFor(String? status) {
@@ -246,7 +247,7 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
               width: 60,
               height: 60,
               decoration: BoxDecoration(
-                color: MooviColors.green.withOpacity(0.12),
+                color: MooviColors.green.withValues(alpha: 0.12),
                 shape: BoxShape.circle,
               ),
               child: const Icon(Icons.payments_rounded, color: MooviColors.green, size: 32),
@@ -408,7 +409,7 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
                 decoration: BoxDecoration(
                   color: Colors.white,
                   borderRadius: BorderRadius.circular(14),
-                  boxShadow: [BoxShadow(color: Colors.black.withOpacity(.1), blurRadius: 10)],
+                  boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: .1), blurRadius: 10)],
                 ),
                 child: Row(mainAxisSize: MainAxisSize.min, children: [
                   _top('${widget.offer.minutes} min', 'ESTIMATION'),
@@ -436,7 +437,7 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
               decoration: BoxDecoration(
                 color: Colors.white,
                 borderRadius: BorderRadius.circular(20),
-                boxShadow: [BoxShadow(color: Colors.black.withOpacity(.14), blurRadius: 16)],
+                boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: .14), blurRadius: 16)],
               ),
               child: Column(mainAxisSize: MainAxisSize.min, children: [
                 Row(children: [

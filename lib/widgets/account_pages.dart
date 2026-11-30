@@ -1,7 +1,8 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:moovi/widgets/moovi_scaffold.dart';
 
-import '../driversScreens/DriverDocsVerificationPage.dart';
+import '../driversScreens/driver_docs_verification_page.dart';
 import '../services/api_client.dart';
 import '../services/contact_service.dart';
 import '../services/driver_service.dart';

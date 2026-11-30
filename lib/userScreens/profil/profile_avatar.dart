@@ -1,5 +1,6 @@
 import 'dart:io';
 
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../../theme/app_colors.dart';
@@ -103,11 +104,41 @@ class ProfileAvatar extends StatelessWidget {
         width: double.infinity,
         height: double.infinity,
         errorBuilder: (_, __, ___) => _placeholder(),
+        // Apparition en fondu une fois la photo téléchargée.
+        frameBuilder: (context, child, frame, wasSynchronouslyLoaded) =>
+            wasSynchronouslyLoaded
+                ? child
+                : AnimatedOpacity(
+                    opacity: frame == null ? 0 : 1,
+                    duration: const Duration(milliseconds: 250),
+                    child: child,
+                  ),
         loadingBuilder: (context, child, progress) =>
-            progress == null ? child : _placeholder(),
+            progress == null ? child : _loading(progress),
       );
     }
     return _placeholder();
+  }
+
+  /// Loader affiché pendant le téléchargement de la photo (progression réelle
+  /// quand la taille du fichier est connue).
+  Widget _loading(ImageChunkEvent progress) {
+    final total = progress.expectedTotalBytes;
+    return Container(
+      color: AppColors.cream.withValues(alpha: 0.6),
+      alignment: Alignment.center,
+      child: SizedBox(
+        width: size * 0.32,
+        height: size * 0.32,
+        child: CircularProgressIndicator(
+          strokeWidth: 3,
+          color: ringColor == Colors.white ? AppColors.primary : ringColor,
+          value: total != null && total > 0
+              ? progress.cumulativeBytesLoaded / total
+              : null,
+        ),
+      ),
+    );
   }
 
   Widget _placeholder() => Container(

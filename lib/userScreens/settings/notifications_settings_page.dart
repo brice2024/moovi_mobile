@@ -1,7 +1,8 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:moovi/widgets/moovi_scaffold.dart';
 
-import '../../services/Auth.dart';
+import '../../services/auth.dart';
 import '../../services/api_client.dart';
 import '../../services/local_notifications.dart';
 import '../../services/session.dart';

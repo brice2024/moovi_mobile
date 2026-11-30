@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
@@ -9,8 +10,8 @@ import '../../functions.dart';
 import '../../services/api_client.dart';
 import '../../services/contact_service.dart';
 import '../../services/driver_service.dart';
-import '../../services/itinéraire/DirectionsService.dart';
-import '../widgets/driverOffersSheet.dart';
+import '../../services/itinéraire/directions_service.dart';
+import '../widgets/driver_offers_sheet.dart';
 import 'ride_cards.dart';
 import 'ride_completed_page.dart';
 import 'ride_style.dart';

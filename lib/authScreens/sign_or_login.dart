@@ -1,13 +1,14 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_intl_phone_field/country_picker_dialog.dart';
 import 'package:flutter_intl_phone_field/flutter_intl_phone_field.dart';
 import 'package:moovi/theme/app_colors.dart';
 import 'package:moovi/widgets/moovi_scaffold.dart';
-import '../services/Auth.dart';
+import '../services/auth.dart';
 import '../services/api_client.dart';
-import '../widgets/animations/fadeSlideIn.dart';
-import 'otpVerification.dart';
+import '../widgets/animations/fade_slide_in.dart';
+import 'otp_verification.dart';
 
 /// Couleurs propres aux écrans d'authentification (maquettes 5 à 8).
 class AuthPalette {
@@ -181,11 +182,18 @@ class _SignorloginState extends State<Signorlogin> {
                       initialCountryCode: 'GA',
                       languageCode: 'fr',
                       pickerDialogStyle: PickerDialogStyle(
+                        // Titre du champ explicite : le thème global le met en
+                        // blanc, invisible sur le fond blanc du sélecteur.
                         searchFieldInputDecoration: const InputDecoration(
                           labelText: 'Rechercher un pays',
                           prefixIcon: Icon(Icons.search),
                           filled: true,
                           fillColor: Colors.white,
+                          labelStyle: TextStyle(color: AuthPalette.title),
+                          floatingLabelStyle: TextStyle(
+                            color: AppColors.primary,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                       invalidMessage: 'Le numéro de téléphone est incorrect',

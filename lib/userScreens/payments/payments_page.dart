@@ -1,10 +1,12 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:moovi/driversScreens/wallet/moovi_format.dart';
 import 'package:moovi/widgets/moovi_scaffold.dart';
 
 import '../../services/api_client.dart';
 import '../../services/realtime_service.dart';
-import '../../widgets/UserbottomNavBar.dart';
+import '../../widgets/moovi_refresh.dart';
+import '../../widgets/user_bottom_nav_bar.dart';
 import '../settings/settings_widgets.dart';
 
 const _green = Color(0xFF1FA45B);
@@ -19,10 +21,12 @@ class PaymentsPage extends StatefulWidget {
 }
 
 class _PaymentsPageState extends State<PaymentsPage> {
+  final _refresh = LiveRefresh();
   late Stream<List<Map<String, dynamic>>> _payments = _open();
 
   Stream<List<Map<String, dynamic>>> _open() => liveApi(
         _load,
+        refresh: _refresh,
         events: const {'ride:paid'},
         fallback: const Duration(seconds: 30),
         safety: const Duration(seconds: 120),
@@ -51,57 +55,65 @@ class _PaymentsPageState extends State<PaymentsPage> {
             children: [
               const MooviHeader(title: 'Mes paiements', showBack: false),
               Expanded(
-                child: StreamBuilder<List<Map<String, dynamic>>>(
-                  stream: _payments,
-                  builder: (context, snap) {
-                    if (snap.hasError && !snap.hasData) {
-                      return _Empty(
-                        icon: Icons.error_outline_rounded,
-                        title: 'Impossible de charger vos paiements',
-                        text: errorMessage(snap.error!),
-                        onRetry: () => setState(() => _payments = _open()),
-                      );
-                    }
-                    if (!snap.hasData) {
-                      return const Center(
-                        child: CircularProgressIndicator(color: Colors.white),
-                      );
-                    }
-                    final rides = snap.data!;
-                    if (rides.isEmpty) {
-                      return const _Empty(
-                        icon: Icons.receipt_long_rounded,
-                        title: 'Aucun paiement pour le moment',
-                        text:
-                            'Les courses que vous avez réglées apparaîtront ici.',
-                      );
-                    }
-
-                    final total =
-                        rides.fold<num>(0, (acc, r) => acc + _amountOf(r));
-
-                    return ListView(
-                      padding: EdgeInsets.fromLTRB(
-                          20, 4, 20, mooviNavBarInset(context)),
-                      children: [
-                        _TotalCard(total: total, count: rides.length),
-                        const SizedBox(height: 22),
-                        const Text(
-                          'Historique',
-                          style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white,
+                child: MooviRefresh(
+                  onRefresh: _refresh.call,
+                  child: StreamBuilder<List<Map<String, dynamic>>>(
+                    stream: _payments,
+                    builder: (context, snap) {
+                      if (snap.hasError && !snap.hasData) {
+                        return RefreshableFill(
+                          child: _Empty(
+                            icon: Icons.error_outline_rounded,
+                            title: 'Impossible de charger vos paiements',
+                            text: errorMessage(snap.error!),
+                            onRetry: () => setState(() => _payments = _open()),
                           ),
-                        ),
-                        const SizedBox(height: 12),
-                        for (final r in rides) ...[
-                          _PaymentCard(data: r),
+                        );
+                      }
+                      if (!snap.hasData) {
+                        return const Center(
+                          child: CircularProgressIndicator(color: Colors.white),
+                        );
+                      }
+                      final rides = snap.data!;
+                      if (rides.isEmpty) {
+                        return const RefreshableFill(
+                          child: _Empty(
+                            icon: Icons.receipt_long_rounded,
+                            title: 'Aucun paiement pour le moment',
+                            text:
+                                'Les courses que vous avez réglées apparaîtront ici.',
+                          ),
+                        );
+                      }
+
+                      final total =
+                          rides.fold<num>(0, (acc, r) => acc + _amountOf(r));
+
+                      return ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: EdgeInsets.fromLTRB(
+                            20, 4, 20, mooviNavBarInset(context)),
+                        children: [
+                          _TotalCard(total: total, count: rides.length),
+                          const SizedBox(height: 22),
+                          const Text(
+                            'Historique',
+                            style: TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
                           const SizedBox(height: 12),
+                          for (final r in rides) ...[
+                            _PaymentCard(data: r),
+                            const SizedBox(height: 12),
+                          ],
                         ],
-                      ],
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
               ),
             ],

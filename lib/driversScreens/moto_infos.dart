@@ -1,6 +1,7 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import 'CarInfos.dart';
+import 'car_infos.dart';
 
 /// Informations de la moto (`POST /api/drivers/register`, vehicleType moto).
 /// Les pièces justificatives sont envoyées sur l'écran « Vérification Chauffeur ».

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
@@ -8,10 +9,10 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 import '../functions.dart';
 import '../services/api_client.dart';
 import '../services/driver_service.dart';
-import '../services/itinéraire/DirectionsService.dart';
+import '../services/itinéraire/directions_service.dart';
 import '../services/saved_places_service.dart';
-import '../widgets/UserbottomNavBar.dart';
-import 'dataService.dart';
+import '../widgets/user_bottom_nav_bar.dart';
+import 'data_service.dart';
 import 'place_search_controller.dart';
 import 'places_service.dart';
 import 'ride/home_widgets.dart';
@@ -21,8 +22,8 @@ import 'ride/ride_tracking_page.dart';
 import 'ride/schedule_picker.dart';
 import 'ride/search_panel.dart';
 import 'ride/vehicle_markers.dart';
-import 'widgets/driverOffersSheet.dart';
-import 'widgets/rideSheetColors.dart';
+import 'widgets/driver_offers_sheet.dart';
+import 'widgets/ride_sheet_colors.dart';
 
 /// Étapes de l'écran d'accueil client.
 enum _Stage {

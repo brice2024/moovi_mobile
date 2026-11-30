@@ -1,4 +1,5 @@
 import 'dart:async';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import '../../services/api_client.dart';
@@ -193,7 +194,7 @@ class _RideDetailsPageState extends State<RideDetailsPage> {
                       decoration: BoxDecoration(
                         color: MooviColors.orangeSoft,
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: MooviColors.orange.withOpacity(0.3)),
+                        border: Border.all(color: MooviColors.orange.withValues(alpha: 0.3)),
                       ),
                       child: Row(
                         children: [
@@ -220,7 +221,7 @@ class _RideDetailsPageState extends State<RideDetailsPage> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
             child: _offerSent
-                ? OrangeButton(
+                ? const OrangeButton(
                     label: 'Attente confirmation client...',
                     onPressed: null,
                   )
@@ -241,7 +242,7 @@ class _RideDetailsPageState extends State<RideDetailsPage> {
                                   context: context,
                                   isScrollControlled: true,
                                   backgroundColor: Colors.transparent,
-                                  barrierColor: Colors.black.withOpacity(0.25),
+                                  barrierColor: Colors.black.withValues(alpha: 0.25),
                                   useSafeArea: true,
                                   builder: (context) => NegotiatePriceSheet(offer: widget.offer),
                                 );
@@ -308,8 +309,8 @@ class _RideDetailsPageState extends State<RideDetailsPage> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             decoration: BoxDecoration(color: MooviColors.orange, borderRadius: BorderRadius.circular(20)),
-            child: Text('Prix proposé par le passager (Gabon)',
-                style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w700)),
+            child: const Text('Prix proposé par le passager (Gabon)',
+                style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w700)),
           ),
           const SizedBox(height: 12),
           Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [

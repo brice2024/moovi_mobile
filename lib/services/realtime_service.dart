@@ -213,7 +213,18 @@ const kMinPollingFallback = Duration(seconds: 6);
 /// Intervalle minimum du filet de sécurité quand le socket est connecté.
 const kMinPollingSafety = Duration(seconds: 20);
 
+/// Déclencheur de rechargement manuel d'un ou plusieurs flux [liveApi]
+/// (« tirer pour rafraîchir »). L'écran garde ses données pendant le
+/// rechargement ; le Future rendu se termine quand les nouvelles sont arrivées.
+class LiveRefresh {
+  final _loaders = <Future<void> Function()>{};
+
+  Future<void> call() => Future.wait(_loaders.map((load) => load()));
+}
+
 /// Flux de données « temps réel » adossé à l'API.
+///
+/// [refresh] permet de forcer un rechargement depuis l'écran.
 ///
 /// Charge [fetch] à l'abonnement, puis le recharge :
 /// - à chaque événement Socket.IO dont le nom est dans [events] et qui passe
@@ -235,6 +246,7 @@ Stream<T> liveApi<T>(
   String? rideId,
   Duration fallback = const Duration(seconds: 5),
   Duration safety = const Duration(seconds: 45),
+  LiveRefresh? refresh,
 }) {
   final rt = RealtimeService.instance;
   late StreamController<T> controller;
@@ -280,8 +292,18 @@ Stream<T> liveApi<T>(
 
   void onConnectionChange() => schedulePoll();
 
+  // Rechargement manuel : attend la fin du chargement en cours et de celui
+  // qu'il a éventuellement mis en attente.
+  Future<void> manualLoad() async {
+    await load();
+    while ((busy || pending) && !controller.isClosed) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  }
+
   controller = StreamController<T>(
     onListen: () {
+      refresh?._loaders.add(manualLoad);
       if (rideId != null) rt.joinRide(rideId);
       sub = rt.events.listen((e) {
         if (e.name == 'realtime:connected') {
@@ -306,6 +328,7 @@ Stream<T> liveApi<T>(
       unawaited(load());
     },
     onCancel: () {
+      refresh?._loaders.remove(manualLoad);
       sub?.cancel();
       poll?.cancel();
       debounce?.cancel();

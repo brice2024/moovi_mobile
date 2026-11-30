@@ -1,15 +1,16 @@
 import 'dart:async';
 
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:moovi/driversScreens/wallet/driver_wallet_page.dart';
 import 'package:moovi/services/driver_service.dart';
 import 'package:moovi/services/session.dart';
-import 'package:moovi/userScreens/mapPage.dart';
+import 'package:moovi/userScreens/map_page.dart';
 import 'package:moovi/userScreens/payments/payments_page.dart';
 import 'package:moovi/userScreens/profil/profile_page.dart';
 import 'package:moovi/widgets/moovi_scaffold.dart';
 
-import '../widgets/UserbottomNavBar.dart';
+import '../widgets/user_bottom_nav_bar.dart';
 import 'history/history.dart';
 
 /// Onglets principaux (maquette 17) : COURSE, HISTORIQUE, WALLET, PROFIL.

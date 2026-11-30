@@ -1,10 +1,12 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:moovi/driversScreens/wallet/moovi_format.dart';
 import 'package:moovi/widgets/moovi_scaffold.dart';
 
 import '../../services/api_client.dart';
 import '../../services/realtime_service.dart';
-import '../../widgets/UserbottomNavBar.dart';
+import '../../widgets/moovi_refresh.dart';
+import '../../widgets/user_bottom_nav_bar.dart';
 import '../settings/settings_widgets.dart';
 
 const _green = Color(0xFF1FA45B);
@@ -20,10 +22,12 @@ class HistoryPage extends StatefulWidget {
 }
 
 class _HistoryPageState extends State<HistoryPage> {
+  final _refresh = LiveRefresh();
   late Stream<List<Map<String, dynamic>>> _rides = _open();
 
   Stream<List<Map<String, dynamic>>> _open() => liveApi(
         _load,
+        refresh: _refresh,
         events: const {
           'ride:status_changed',
           'ride:paid',
@@ -56,41 +60,49 @@ class _HistoryPageState extends State<HistoryPage> {
               const MooviHeader(
                   title: 'Historique des courses', showBack: false),
               Expanded(
-                child: StreamBuilder<List<Map<String, dynamic>>>(
-                  stream: _rides,
-                  builder: (context, snapshot) {
-                    if (snapshot.hasError && !snapshot.hasData) {
-                      return _Info(
-                        icon: Icons.error_outline_rounded,
-                        title: "Impossible de charger l'historique",
-                        text: errorMessage(snapshot.error!),
-                        onRetry: () => setState(() => _rides = _open()),
-                      );
-                    }
-                    if (!snapshot.hasData) {
-                      return const Center(
-                        child: CircularProgressIndicator(color: Colors.white),
-                      );
-                    }
+                child: MooviRefresh(
+                  onRefresh: _refresh.call,
+                  child: StreamBuilder<List<Map<String, dynamic>>>(
+                    stream: _rides,
+                    builder: (context, snapshot) {
+                      if (snapshot.hasError && !snapshot.hasData) {
+                        return RefreshableFill(
+                          child: _Info(
+                            icon: Icons.error_outline_rounded,
+                            title: "Impossible de charger l'historique",
+                            text: errorMessage(snapshot.error!),
+                            onRetry: () => setState(() => _rides = _open()),
+                          ),
+                        );
+                      }
+                      if (!snapshot.hasData) {
+                        return const Center(
+                          child: CircularProgressIndicator(color: Colors.white),
+                        );
+                      }
 
-                    final rides = snapshot.data!;
-                    if (rides.isEmpty) {
-                      return const _Info(
-                        icon: Icons.history_toggle_off_rounded,
-                        title: 'Aucune course effectuée',
-                        text:
-                            'Vos prochains trajets au Gabon apparaîtront ici.',
-                      );
-                    }
+                      final rides = snapshot.data!;
+                      if (rides.isEmpty) {
+                        return const RefreshableFill(
+                          child: _Info(
+                            icon: Icons.history_toggle_off_rounded,
+                            title: 'Aucune course effectuée',
+                            text:
+                                'Vos prochains trajets au Gabon apparaîtront ici.',
+                          ),
+                        );
+                      }
 
-                    return ListView.separated(
-                      padding: EdgeInsets.fromLTRB(
-                          20, 4, 20, mooviNavBarInset(context)),
-                      itemCount: rides.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 12),
-                      itemBuilder: (context, i) => _RideCard(data: rides[i]),
-                    );
-                  },
+                      return ListView.separated(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: EdgeInsets.fromLTRB(
+                            20, 4, 20, mooviNavBarInset(context)),
+                        itemCount: rides.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 12),
+                        itemBuilder: (context, i) => _RideCard(data: rides[i]),
+                      );
+                    },
+                  ),
                 ),
               ),
             ],

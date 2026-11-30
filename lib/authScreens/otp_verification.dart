@@ -1,15 +1,16 @@
 import 'dart:async';
 
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:moovi/services/Auth.dart';
+import 'package:moovi/services/auth.dart';
 import 'package:moovi/services/api_client.dart';
 import 'package:moovi/services/session.dart';
 import 'package:moovi/theme/app_colors.dart';
 import 'package:moovi/widgets/moovi_scaffold.dart';
 
-import '../widgets/animations/fadeSlideIn.dart';
-import 'SignOrLogin.dart' show AuthPalette, MooviWhiteLogo;
+import '../widgets/animations/fade_slide_in.dart';
+import 'sign_or_login.dart' show AuthPalette, MooviWhiteLogo;
 
 class Otpverification extends StatefulWidget {
   final String phoneNumber;
@@ -611,12 +612,38 @@ class _NameDialogState extends State<_NameDialog> {
     }
   }
 
-  InputDecoration _decoration(String label, IconData icon) => InputDecoration(
-        labelText: label,
-        prefixIcon: Icon(icon),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-      );
+  /// Style local, lisible sur le fond blanc de la fenêtre. Le thème global des
+  /// champs (fond orange, titres blancs) rendait invisible le titre du champ une
+  /// fois remonté au-dessus de la saisie.
+  InputDecoration _decoration(String label, IconData icon) {
+    OutlineInputBorder border(Color color, double width) => OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: color, width: width),
+        );
+    return InputDecoration(
+      labelText: label,
+      prefixIcon: Icon(icon),
+      prefixIconColor: AppColors.primary,
+      filled: true,
+      fillColor: MooviGradient.cardStrong,
+      labelStyle: const TextStyle(color: AuthPalette.title),
+      floatingLabelStyle: const TextStyle(
+        color: AppColors.primary,
+        fontWeight: FontWeight.w600,
+      ),
+      border: border(MooviGradient.card, 1),
+      enabledBorder: border(MooviGradient.card, 1),
+      focusedBorder: border(AppColors.primary, 2),
+      disabledBorder: border(MooviGradient.card, 1),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+    );
+  }
+
+  static const _inputStyle = TextStyle(
+    color: AuthPalette.title,
+    fontSize: 16,
+    fontWeight: FontWeight.w500,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -635,6 +662,8 @@ class _NameDialogState extends State<_NameDialog> {
               autofocus: true,
               textCapitalization: TextCapitalization.words,
               textInputAction: TextInputAction.next,
+              style: _inputStyle,
+              cursorColor: AppColors.primary,
               decoration: _decoration('Prénom', Icons.person_outline),
             ),
             const SizedBox(height: 16),
@@ -644,6 +673,8 @@ class _NameDialogState extends State<_NameDialog> {
               textCapitalization: TextCapitalization.words,
               textInputAction: TextInputAction.done,
               onSubmitted: (_) => _save(),
+              style: _inputStyle,
+              cursorColor: AppColors.primary,
               decoration: _decoration('Nom (facultatif)', Icons.badge_outlined),
             ),
             if (_error != null)

@@ -2,15 +2,16 @@
 // flutter test test/realtime_e2e_test.dart --dart-define=MOOVI_API_URL=http://127.0.0.1:5055
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
-import 'package:moovi/services/Auth.dart';
+import 'package:moovi/services/auth.dart';
 import 'package:moovi/services/api_client.dart';
 import 'package:moovi/services/driver_service.dart';
 import 'package:moovi/services/messaging_service.dart';
 import 'package:moovi/services/realtime_service.dart';
-import 'package:moovi/userScreens/dataService.dart';
+import 'package:moovi/userScreens/data_service.dart';
 
 const realtimeBudget = Duration(milliseconds: 2500);
 
@@ -69,7 +70,7 @@ class Probe<T> {
     _sub = stream.listen((v) {
       last = v;
       _changes.add(v);
-    }, onError: (Object e) => print('  (erreur flux : $e)'));
+    }, onError: (Object e) => _log('  (erreur flux : $e)'));
   }
 
   Future<Duration> until(bool Function(T v) test, String label,
@@ -78,7 +79,7 @@ class Probe<T> {
     if (last != null && test(last as T)) return sw.elapsed;
     await _changes.stream.firstWhere(test).timeout(budget,
         onTimeout: () => throw TimeoutException('$label : pas reçu en $budget'));
-    print('  OK ${label.padRight(52)} ${sw.elapsedMilliseconds} ms');
+    _log('  OK ${label.padRight(52)} ${sw.elapsedMilliseconds} ms');
     return sw.elapsed;
   }
 
@@ -97,13 +98,13 @@ void main() {
     MessagingService.instance.init();
   });
 
-  test('Chauffeur dans l\'app : courses, chat, notifications, annulation', () async {
+  test('Chauffeur dans l\'app : courses, notifications, annulation', () async {
     final stamp = DateTime.now().millisecondsSinceEpoch % 100000;
     final driverPhone = '+241076${stamp.toString().padLeft(5, '0')}';
     final passengerPhone = '+241077${stamp.toString().padLeft(5, '0')}';
 
     await appLogin(driverPhone);
-    print('  OK socket chauffeur connecté');
+    _log('  OK socket chauffeur connecté');
     final passenger = Peer();
     await passenger.login(passengerPhone);
 
@@ -133,25 +134,20 @@ void main() {
 
     final rideProbe = Probe(DriverService.instance.streamRide(rideId));
     await rideProbe.ready();
+    final unreadBefore = MessagingService.instance.unreadCount.value;
     await passenger.call('POST', '/api/rides/$rideId/offers/$offerId/accept');
     await rideProbe.until((r) => r['status'] == 'accepted',
         'ride:accepted -> course attribuée');
     await rides.until((l) => !l.any((r) => r['id'] == rideId),
         'course retirée de la liste disponible');
 
-    final unreadBefore = MessagingService.instance.unreadCount.value;
-    final chat = Probe(MessagingService.instance.messagesStream(rideId));
-    await chat.ready();
-    await passenger.call('POST', '/api/rides/$rideId/messages',
-        {'content': 'Je suis devant la pharmacie'});
-    await chat.until((m) => m.any((x) => x['content'] == 'Je suis devant la pharmacie'),
-        'ride:message -> message passager reçu');
+    // L'acceptation de l'offre notifie le chauffeur (offer_accepted).
     final end = DateTime.now().add(realtimeBudget);
     while (MessagingService.instance.unreadCount.value <= unreadBefore) {
       if (DateTime.now().isAfter(end)) fail('notification:new non reçue');
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
-    print('  OK notification:new -> compteur non lus incrémenté');
+    _log('  OK notification:new -> compteur non lus incrémenté');
 
     final sentBySocket = RealtimeService.instance.emit('driver:location_update',
         {'latitude': 0.4123, 'longitude': 9.4612, 'heading': 45});
@@ -159,7 +155,7 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 400));
     final seen = await passenger.call('GET', '/api/rides/$rideId');
     expect((seen['driverLocation'] as Map)['latitude'], closeTo(0.4123, 1e-6));
-    print('  OK position chauffeur envoyée par le socket');
+    _log('  OK position chauffeur envoyée par le socket');
 
     await passenger.call('POST', '/api/rides/$rideId/cancel', {'reason': 'Test'});
     await rideProbe.until((r) => r['status'] == 'cancelled',
@@ -167,14 +163,13 @@ void main() {
 
     await rides.cancel();
     await rideProbe.cancel();
-    await chat.cancel();
     await DriverService.instance.setAvailability(isOnline: false);
     await AuthService.instance.logout();
     await waitConnected(false);
-    print('  OK déconnexion -> socket fermé');
+    _log('  OK déconnexion -> socket fermé');
   }, timeout: const Timeout(Duration(minutes: 2)), skip: _skip);
 
-  test('Passager dans l\'app : offres, suivi chauffeur, statuts, chat, paiement', () async {
+  test('Passager dans l\'app : offres, suivi chauffeur, statuts, notifications, paiement', () async {
     final stamp = DateTime.now().millisecondsSinceEpoch % 100000;
     final passengerPhone = '+241078${stamp.toString().padLeft(5, '0')}';
     final driverPhone = '+241079${stamp.toString().padLeft(5, '0')}';
@@ -190,7 +185,7 @@ void main() {
     final driverId = (await driver.call('GET', '/api/drivers/me'))['id'];
 
     await appLogin(passengerPhone);
-    print('  OK socket passager connecté');
+    _log('  OK socket passager connecté');
 
     final nearby = Probe(NearbyDriversService()
         .getDrivers(() => (latitude: 0.41, longitude: 9.46)));
@@ -231,14 +226,6 @@ void main() {
     await rideProbe.until((r) => r['status'] == 'driver_arrived',
         'ride:status_changed -> chauffeur arrivé');
 
-    final chat = Probe(MessagingService.instance.messagesStream(rideId));
-    await chat.ready();
-    await driver.call('POST', '/api/rides/$rideId/messages', {'content': 'Je suis là'});
-    await chat.until((m) => m.any((x) => x['content'] == 'Je suis là'),
-        'ride:message -> message chauffeur reçu');
-    final mine = await MessagingService.instance.sendMessage(rideId, 'J\'arrive');
-    expect(mine['senderRole'], 'passenger');
-
     await driver.call('POST', '/api/rides/$rideId/start');
     await rideProbe.until((r) => r['status'] == 'in_progress',
         'ride:status_changed -> course démarrée');
@@ -250,14 +237,17 @@ void main() {
         'ride:paid -> paiement espèces confirmé');
 
     final notifs = await MessagingService.instance.getNotifications();
-    expect(notifs.any((n) => n['type'] == 'ride_message'), isTrue);
-    print('  OK ${notifs.length} notifications listées');
+    // Le changement de statut (chauffeur arrivé) notifie le passager.
+    expect(notifs.any((n) => n['type'] == 'ride_driver_arrived'), isTrue);
+    _log('  OK ${notifs.length} notifications listées');
 
     await nearby.cancel();
     await offers.cancel();
     await rideProbe.cancel();
-    await chat.cancel();
     await AuthService.instance.logout();
     await waitConnected(false);
   }, timeout: const Timeout(Duration(minutes: 2)), skip: _skip);
 }
+
+/// Journal de progression du test (stdout, sans avertissement avoid_print).
+void _log(String message) => stdout.writeln(message);

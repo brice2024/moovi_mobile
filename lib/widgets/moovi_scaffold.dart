@@ -1,3 +1,4 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 /// Couleurs du dégradé orange des maquettes (brun en haut à gauche -> orange en bas à droite).

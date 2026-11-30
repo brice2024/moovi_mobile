@@ -1,15 +1,16 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:moovi/widgets/moovi_scaffold.dart';
 
-import '../../driversScreens/ChooseVehiclePage.dart';
-import '../../driversScreens/DriverDocsVerificationPage.dart';
+import '../../driversScreens/choose_vehicle_page.dart';
+import '../../driversScreens/driver_docs_verification_page.dart';
 import '../../driversScreens/test/offers_page.dart';
-import '../../services/Auth.dart';
+import '../../services/auth.dart';
 import '../../services/api_client.dart';
 import '../../services/driver_service.dart';
 import '../../services/session.dart';
-import '../../widgets/UserbottomNavBar.dart';
+import '../../widgets/moovi_refresh.dart';
+import '../../widgets/user_bottom_nav_bar.dart';
 import '../settings/language_page.dart';
 import '../settings/notifications_settings_page.dart';
 import '../settings/security_page.dart';
@@ -37,6 +38,19 @@ class _ProfilePageState extends State<ProfilePage> {
     AuthService.instance.refreshProfile().then((_) {}, onError: (_) {});
   }
 
+  /// Tirer pour rafraîchir : recharge le profil (`GET /api/auth/me`) ; la page
+  /// se met à jour via la session.
+  Future<void> _refreshProfile() async {
+    try {
+      await AuthService.instance.refreshProfile();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(errorMessage(e))));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -48,22 +62,25 @@ class _ProfilePageState extends State<ProfilePage> {
             children: [
               MooviHeader(title: 'Profil', onBack: widget.onBack),
               Expanded(
-                child: StreamBuilder<AppUser?>(
-                  stream: AppSession.instance.changes,
-                  initialData: AppSession.instance.currentUser,
-                  builder: (context, snapshot) {
-                    final user = snapshot.data;
-                    if (user == null) {
-                      return const Center(
-                        child: Text('Vous devez être connecté.',
-                            style: TextStyle(color: Colors.white)),
+                child: MooviRefresh(
+                  onRefresh: _refreshProfile,
+                  child: StreamBuilder<AppUser?>(
+                    stream: AppSession.instance.changes,
+                    initialData: AppSession.instance.currentUser,
+                    builder: (context, snapshot) {
+                      final user = snapshot.data;
+                      if (user == null) {
+                        return const Center(
+                          child: Text('Vous devez être connecté.',
+                              style: TextStyle(color: Colors.white)),
+                        );
+                      }
+                      return _ProfileContent(
+                        user: user,
+                        profile: UserProfile.fromMap(user.id, user.raw),
                       );
-                    }
-                    return _ProfileContent(
-                      user: user,
-                      profile: UserProfile.fromMap(user.id, user.raw),
-                    );
-                  },
+                    },
+                  ),
                 ),
               ),
             ],
@@ -86,19 +103,6 @@ class _ProfileContent extends StatefulWidget {
 
 class _ProfileContentState extends State<_ProfileContent> {
   bool _openingDriverMode = false;
-
-  /// Code de parrainage et crédit (`GET /api/users/me/referral`).
-  late Future<Map<String, dynamic>> _referral = _loadReferral();
-  bool _referralFailed = false;
-
-  Future<Map<String, dynamic>> _loadReferral() {
-    _referralFailed = false;
-    final future = ApiClient.instance.request('GET', '/api/users/me/referral');
-    future.then((_) {}, onError: (_) {
-      _referralFailed = true;
-    });
-    return future;
-  }
 
   void _snack(String msg) {
     if (!mounted) return;
@@ -148,24 +152,12 @@ class _ProfileContentState extends State<_ProfileContent> {
     }
   }
 
-  void _showReferral() {
-    // Nouvelle tentative si le premier chargement a échoué.
-    if (_referralFailed) setState(() => _referral = _loadReferral());
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      builder: (_) => _ReferralSheet(future: _referral),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final profile = widget.profile;
 
     return SingleChildScrollView(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: EdgeInsets.fromLTRB(20, 0, 20, mooviNavBarInset(context)),
       child: Column(
         children: [
@@ -264,24 +256,6 @@ class _ProfileContentState extends State<_ProfileContent> {
                 onTap: () => _push(const LanguagePage()),
               ),
             ],
-          ),
-          const SizedBox(height: 16),
-          FutureBuilder<Map<String, dynamic>>(
-            future: _referral,
-            builder: (context, snap) {
-              final code = snap.data?['referralCode']?.toString();
-              return SettingsCard(
-                children: [
-                  SettingsTile(
-                    icon: Icons.card_giftcard_rounded,
-                    title: 'Parrainage',
-                    subtitle: 'Invitez vos proches, gagnez des crédits',
-                    trailingText: code,
-                    onTap: _showReferral,
-                  ),
-                ],
-              );
-            },
           ),
         ],
       ),
@@ -409,180 +383,6 @@ class _DriverBanner extends StatelessWidget {
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// Code de parrainage, crédit disponible et filleuls.
-class _ReferralSheet extends StatelessWidget {
-  const _ReferralSheet({required this.future});
-  final Future<Map<String, dynamic>> future;
-
-  @override
-  Widget build(BuildContext context) {
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
-        child: FutureBuilder<Map<String, dynamic>>(
-          future: future,
-          builder: (context, snap) {
-            Widget body;
-            if (snap.hasError) {
-              body = Padding(
-                padding: const EdgeInsets.symmetric(vertical: 24),
-                child: Text(
-                  errorMessage(snap.error!),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: kMooviInk),
-                ),
-              );
-            } else if (!snap.hasData) {
-              body = const Padding(
-                padding: EdgeInsets.all(32),
-                child: CircularProgressIndicator(color: MooviGradient.end),
-              );
-            } else {
-              final data = snap.data!;
-              final code = data['referralCode']?.toString() ?? '';
-              final credit = asNum(data['availableCredit'])?.toInt() ?? 0;
-              final referrals = data['referrals'] is List
-                  ? (data['referrals'] as List).length
-                  : 0;
-              body = Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text(
-                    'Parrainage Moovi',
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
-                      color: kMooviInk,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Vous et votre filleul recevez chacun un bonus après sa '
-                    'première course payée.',
-                    style: TextStyle(
-                      fontSize: 13,
-                      height: 1.4,
-                      color: kMooviInk.withValues(alpha: 0.75),
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  Container(
-                    padding: const EdgeInsets.fromLTRB(18, 10, 8, 10),
-                    decoration: BoxDecoration(
-                      color: MooviGradient.card,
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: SelectableText(
-                            code,
-                            style: const TextStyle(
-                              fontSize: 24,
-                              letterSpacing: 2,
-                              fontWeight: FontWeight.w800,
-                              color: MooviGradient.brownCard,
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: 'Copier le code',
-                          icon: const Icon(Icons.copy_rounded,
-                              color: MooviGradient.end),
-                          onPressed: code.isEmpty
-                              ? null
-                              : () async {
-                                  final messenger =
-                                      ScaffoldMessenger.of(context);
-                                  await Clipboard.setData(
-                                      ClipboardData(text: code));
-                                  messenger.showSnackBar(const SnackBar(
-                                      content: Text('Code copié')));
-                                },
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _ReferralStat(
-                          label: 'Crédit disponible',
-                          value: '$credit FCFA',
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: _ReferralStat(
-                          label: 'Filleuls',
-                          value: '$referrals',
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              );
-            }
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 40,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 16),
-                  decoration: BoxDecoration(
-                    color: Colors.black12,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-                body,
-              ],
-            );
-          },
-        ),
-      ),
-    );
-  }
-}
-
-class _ReferralStat extends StatelessWidget {
-  const _ReferralStat({required this.label, required this.value});
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
-      decoration: BoxDecoration(
-        color: MooviGradient.cardStrong,
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: TextStyle(
-                fontSize: 12, color: kMooviInk.withValues(alpha: 0.7)),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            value,
-            style: const TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.w800,
-              color: kMooviInk,
-            ),
-          ),
-        ],
       ),
     );
   }

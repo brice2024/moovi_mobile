@@ -7,6 +7,14 @@
 
 # The following line activates a set of recommended lints for Flutter apps,
 # packages, and plugins designed to encourage good coding practices.
+#
+# Note Moovi : Flutter 3.47+ déprécie package:flutter/material.dart (et cupertino)
+# au profit des paquets material_ui / cupertino_ui. La migration est volontairement
+# reportée : les deux bibliothèques ne se mélangent pas, et des dépendances
+# (flutter_intl_phone_field…) construisent encore leurs widgets avec l'ancien
+# material.dart (« No Material widget found » à l'écran de connexion, vérifié par
+# un test de widget). Chaque import concerné porte donc un
+# « // ignore: deprecated_member_use » ciblé ; à retirer lors de la migration.
 analyzer:
   exclude:
     - build/**

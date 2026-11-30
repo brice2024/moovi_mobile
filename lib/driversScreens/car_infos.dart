@@ -1,10 +1,11 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:moovi/widgets/moovi_scaffold.dart';
 
 import '../services/api_client.dart';
 import '../services/driver_service.dart';
-import 'DriverDocsVerificationPage.dart';
+import 'driver_docs_verification_page.dart';
 
 const _ink = Color(0xFF3A2208);
 

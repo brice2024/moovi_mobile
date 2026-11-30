@@ -1,9 +1,10 @@
 import 'package:dotted_line/dotted_line.dart';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../../functions.dart';
 import '../../services/api_client.dart';
-import '../../services/itinéraire/DirectionsService.dart';
+import '../../services/itinéraire/directions_service.dart';
 import '../ride/ride_cards.dart';
 import '../ride/ride_style.dart';
 import '../ride/schedule_picker.dart';

@@ -1,12 +1,13 @@
 import '../../services/local_notifications.dart';
 import 'dart:async';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import '../../services/api_client.dart';
 import '../../services/driver_service.dart';
 import '../../services/realtime_service.dart';
-import '../DriverDocsVerificationPage.dart';
+import '../driver_docs_verification_page.dart';
 import 'active_ride_page.dart';
 import 'driver_theme.dart';
 import 'ride_offer.dart';
@@ -335,7 +336,7 @@ class _OffersPageState extends State<OffersPage> {
                               borderRadius: BorderRadius.circular(20),
                               boxShadow: [
                                 BoxShadow(
-                                    color: Colors.black.withOpacity(.08),
+                                    color: Colors.black.withValues(alpha: .08),
                                     blurRadius: 8)
                               ],
                             ),
@@ -395,7 +396,7 @@ class _OffersPageState extends State<OffersPage> {
                       borderRadius: BorderRadius.circular(12),
                       boxShadow: [
                         BoxShadow(
-                            color: Colors.red.withOpacity(0.3), blurRadius: 8)
+                            color: Colors.red.withValues(alpha: 0.3), blurRadius: 8)
                       ],
                     ),
                     child: Row(
@@ -603,7 +604,7 @@ class OfferCard extends StatelessWidget {
           color: Colors.white,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(color: MooviColors.border),
-          boxShadow: [BoxShadow(color: Colors.black.withOpacity(.06), blurRadius: 8)],
+          boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: .06), blurRadius: 8)],
         ),
         child: Column(children: [
           Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -644,11 +645,11 @@ class OfferCard extends StatelessWidget {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               decoration: BoxDecoration(color: MooviColors.orangeSoft, borderRadius: BorderRadius.circular(8)),
-              child: Row(children: [
-                const Icon(Icons.bolt_rounded, size: 14, color: MooviColors.orange),
-                const SizedBox(width: 4),
+              child: const Row(children: [
+                Icon(Icons.bolt_rounded, size: 14, color: MooviColors.orange),
+                SizedBox(width: 4),
                 Text('Voir & Négocier',
-                    style: const TextStyle(fontSize: 10, color: MooviColors.orange, fontWeight: FontWeight.w800)),
+                    style: TextStyle(fontSize: 10, color: MooviColors.orange, fontWeight: FontWeight.w800)),
               ]),
             ),
           ]),

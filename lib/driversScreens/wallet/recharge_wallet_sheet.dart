@@ -1,4 +1,5 @@
 import 'dart:async';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import '../../services/pawapay_service.dart';
 import '../../services/session.dart';
@@ -514,13 +515,13 @@ class _RechargeWalletSheetState extends State<RechargeWalletSheet> {
                         ],
                       ),
                     ),
-                    Radio<String>(
-                      value: op.code,
+                    RadioGroup<String>(
                       groupValue: _selectedOperator.code,
-                      activeColor: MooviColors.orange,
-                      onChanged: (val) {
-                        setState(() => _selectedOperator = op);
-                      },
+                      onChanged: (_) => setState(() => _selectedOperator = op),
+                      child: Radio<String>(
+                        value: op.code,
+                        activeColor: MooviColors.orange,
+                      ),
                     ),
                   ],
                 ),

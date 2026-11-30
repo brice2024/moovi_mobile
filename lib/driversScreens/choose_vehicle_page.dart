@@ -1,6 +1,7 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:moovi/driversScreens/CarInfos.dart';
-import 'package:moovi/driversScreens/MotoInfos.dart';
+import 'package:moovi/driversScreens/car_infos.dart';
+import 'package:moovi/driversScreens/moto_infos.dart';
 import 'package:moovi/widgets/moovi_scaffold.dart';
 
 const _ink = Color(0xFF3A2208);

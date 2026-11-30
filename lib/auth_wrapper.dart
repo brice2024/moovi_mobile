@@ -1,8 +1,9 @@
 import 'dart:async';
 
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:moovi/authScreens/SignOrLogin.dart';
-import 'package:moovi/userScreens/PagesManager.dart';
+import 'package:moovi/authScreens/sign_or_login.dart';
+import 'package:moovi/userScreens/pages_manager.dart';
 import 'services/session.dart';
 import 'widgets/in_app_notifications.dart';
 

@@ -1,4 +1,5 @@
 import 'package:dotted_line/dotted_line.dart';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../../services/api_client.dart';
@@ -140,8 +141,27 @@ class _RideSearchPanelState extends State<RideSearchPanel> {
           controller: ctrl,
           autofocus: true,
           maxLength: 60,
-          decoration: const InputDecoration(
+          cursorColor: RideColors.orange,
+          style: const TextStyle(color: RideColors.brown, fontSize: 16),
+          // Style local lisible sur le fond blanc du dialogue (le thème global
+          // met des titres de champ blancs sur fond orange).
+          decoration: InputDecoration(
             labelText: 'Nom (ex. Maison, Travail)',
+            filled: true,
+            fillColor: RideColors.creamLight,
+            labelStyle: const TextStyle(color: RideColors.brownLabel),
+            floatingLabelStyle: const TextStyle(
+              color: RideColors.orange,
+              fontWeight: FontWeight.w600,
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: const BorderSide(color: RideColors.cream),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: const BorderSide(color: RideColors.orange, width: 2),
+            ),
           ),
           onSubmitted: (v) =>
               Navigator.pop(ctx, v.trim().isEmpty ? initial : v.trim()),

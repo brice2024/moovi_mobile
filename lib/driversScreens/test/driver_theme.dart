@@ -1,3 +1,4 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../../functions.dart';
@@ -25,7 +26,7 @@ class OnlineChip extends StatelessWidget {
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(20),
-        boxShadow: [BoxShadow(color: Colors.black.withOpacity(.08), blurRadius: 8)],
+        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: .08), blurRadius: 8)],
       ),
       child: Row(mainAxisSize: MainAxisSize.min, children: [
         Icon(Icons.check_circle, size: 14, color: c),
