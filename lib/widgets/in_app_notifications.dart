@@ -3,9 +3,11 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../services/api_client.dart';
 import '../services/realtime_service.dart';
 import '../services/session.dart';
 import 'notifications_page.dart';
+import 'ride_chat_page.dart';
 
 /// Affiche un bandeau dans l'application à chaque `notification:new` reçu
 /// par Socket.IO (nouvelle offre, message, paiement, document validé…), et
@@ -56,10 +58,58 @@ class InAppNotifications {
     // Nouvelle course (chauffeur) : l'application revient simplement au
     // premier plan, sur la liste des courses déjà affichée.
     if (type == 'ride_new') return;
+    // Nouveau message : ouvrir directement la discussion de la course.
+    if (type == 'ride_message' && rideId != null) {
+      unawaited(_openChat(rideId));
+      return;
+    }
     if (rideRouteHandler?.call(type, rideId) ?? false) return;
+    _openNotifications();
+  }
+
+  void _openNotifications() {
     final nav = navigatorKey.currentState;
     if (nav == null) return;
     nav.push(MaterialPageRoute(builder: (_) => const NotificationsPage()));
+  }
+
+  /// Ouvre la discussion d'une course depuis une notification `ride_message`.
+  /// L'interlocuteur est le chauffeur pour le passager, et le passager pour
+  /// le chauffeur. En cas d'échec (course introuvable, réseau), la liste des
+  /// notifications s'ouvre à la place.
+  Future<void> _openChat(String rideId) async {
+    Map<String, dynamic> ride;
+    try {
+      final data =
+          await ApiClient.instance.request('GET', '/api/rides/$rideId');
+      final raw = data['ride'] is Map ? data['ride'] : data;
+      ride = Map<String, dynamic>.from(raw as Map);
+    } catch (_) {
+      _openNotifications();
+      return;
+    }
+    final nav = navigatorKey.currentState;
+    if (nav == null) return;
+    final me = AppSession.instance.currentUser?.id;
+    final iAmDriver = me != null && ride['driverUserId']?.toString() == me;
+    String? field(String key) => ride[key]?.toString();
+    nav.push(MaterialPageRoute(
+      builder: (_) => iAmDriver
+          ? RideChatPage(
+              rideId: rideId,
+              otherName: field('clientName') ?? 'Passager',
+              otherPhotoUrl: field('clientPhotoUrl'),
+              otherUserId: field('clientUserId'),
+              otherPhone: field('clientPhone'),
+            )
+          : RideChatPage(
+              rideId: rideId,
+              otherName: field('driverName') ?? 'Votre chauffeur',
+              otherPhotoUrl: field('driverPhotoUrl'),
+              otherUserId: field('driverUserId'),
+              otherPhone: field('driverPhone'),
+            ),
+    ));
   }
 
   void _show(RealtimeEvent e) {

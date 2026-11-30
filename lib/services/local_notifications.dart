@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
+import '../theme/moovi_countries.dart';
 import '../widgets/in_app_notifications.dart';
 import 'realtime_service.dart';
 
@@ -169,7 +170,11 @@ class LocalNotifications with WidgetsBindingObserver {
           channelId,
           _channelName,
           description: _channelDescription,
+          // Sonore et en bannière, y compris app en arrière-plan ou fermée
+          // (les push FCM du backend utilisent ce même canal).
           importance: Importance.high,
+          playSound: true,
+          enableVibration: true,
         ));
   }
 
@@ -189,10 +194,16 @@ class LocalNotifications with WidgetsBindingObserver {
           channelDescription: _channelDescription,
           importance: Importance.high,
           priority: Priority.high,
+          playSound: true,
+          enableVibration: true,
           color: const Color(0xFFFF6B00),
           tag: n.tag,
         ),
-        iOS: const DarwinNotificationDetails(presentSound: true),
+        iOS: const DarwinNotificationDetails(
+          presentAlert: true,
+          presentBanner: true,
+          presentSound: true,
+        ),
       ),
       payload: jsonEncode(n.payload),
     );
@@ -204,7 +215,8 @@ class LocalNotifications with WidgetsBindingObserver {
       final ride = e.data['ride'] is Map
           ? Map<String, dynamic>.from(e.data['ride'] as Map)
           : e.data;
-      final price = _fcfa(ride['price'] ?? ride['finalPrice']);
+      final price =
+          _price(ride['price'] ?? ride['finalPrice'], ride['currency']);
       final rideId = (ride['id'] ?? e.data['rideId'])?.toString();
       show(MooviNotification(
         title: 'Nouvelle course${price != null ? ' · $price' : ''}',
@@ -229,16 +241,15 @@ class LocalNotifications with WidgetsBindingObserver {
     }
   }
 
-  /// Montant entier avec séparateur de milliers : `2 000 FCFA`.
-  static String? _fcfa(dynamic value) {
+  /// Prix de la course dans sa monnaie : `2 000 FCFA`, `45 MAD`.
+  static String? _price(dynamic value, dynamic currency) {
     final amount = value is num
         ? value
         : (value is String ? num.tryParse(value) : null);
     if (amount == null) return null;
-    final digits = amount.round().abs().toString();
-    final grouped = digits.replaceAllMapped(
-        RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ' ');
-    return '${amount < 0 ? '-' : ''}$grouped FCFA';
+    final code = currency?.toString();
+    return formatMoney(amount,
+        currency: code == null || code.isEmpty ? null : code);
   }
 
   void _open(String? raw) {

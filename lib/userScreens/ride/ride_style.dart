@@ -1,68 +1,63 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-/// Couleurs du parcours « course client » (maquettes 9 à 16).
-class RideColors {
-  RideColors._();
+// Couleurs : jetons du nouveau design dans lib/theme/moovi_tokens.dart
+// (MooviColors2, MooviText, MooviShape). Monnaies : lib/theme/moovi_countries.dart
+// (formatMoney, currencyLabel). Ce fichier ne garde que les éléments propres
+// au parcours course client.
 
-  /// Orange vif de la pilule « Où allez-vous ? » et des boutons.
-  static const Color orange = Color(0xFFFF8A00);
+/// Étoiles de note (pictogramme seulement, absent des jetons).
+const Color kRideStarColor = Color(0xFFFFB800);
 
-  /// Brun foncé des titres et des montants.
-  static const Color brown = Color(0xFF452800);
-
-  /// Brun moyen (boutons « Choisir », badge « RECOMMANDÉ »).
-  static const Color brownMid = Color(0xFF8C4A00);
-
-  /// Brun des petits libellés (PICKUP, DISTANCE…).
-  static const Color brownLabel = Color(0xFF9A6A3A);
-
-  /// Crème des cartes.
-  static const Color cream = Color(0xFFFFE9D6);
-  static const Color creamLight = Color(0xFFFFF4EA);
-
-  /// Orange pâle du grand prix (maquette 11).
-  static const Color priceBox = Color(0xFFF7B96B);
-
-  /// Bouton sombre des maquettes 13-16.
-  static const Color dark = Color(0xFF0E1824);
-
-  /// Bandeau « chauffeur en route » (maquettes 13-15).
-  static const Color bannerBg = Color(0xFFFFF6D9);
-  static const Color bannerText = Color(0xFFE0A100);
-
-  static const Color star = Color(0xFFFFB800);
-  static const Color success = Color(0xFF2E9E4F);
-}
-
-/// Style sombre de la carte (maquettes 9 à 15).
-const String kMooviDarkMapStyle = '''
+/// Style clair de la carte (maquettes 77 à 101) : fond gris très clair,
+/// routes blanches, libellés gris, ni icônes de lieux ni transports.
+const String kMooviLightMapStyle = '''
 [
-  {"elementType": "geometry", "stylers": [{"color": "#242120"}]},
-  {"elementType": "labels.text.fill", "stylers": [{"color": "#8F8A86"}]},
-  {"elementType": "labels.text.stroke", "stylers": [{"color": "#1E1B1A"}]},
+  {"elementType": "geometry", "stylers": [{"color": "#F4F4F4"}]},
   {"elementType": "labels.icon", "stylers": [{"visibility": "off"}]},
-  {"featureType": "administrative", "elementType": "geometry", "stylers": [{"color": "#3A3533"}]},
-  {"featureType": "administrative.locality", "elementType": "labels.text.fill", "stylers": [{"color": "#B5AFAA"}]},
-  {"featureType": "landscape.man_made", "elementType": "geometry", "stylers": [{"color": "#2B2726"}]},
-  {"featureType": "poi", "stylers": [{"visibility": "off"}]},
-  {"featureType": "poi.park", "elementType": "geometry", "stylers": [{"visibility": "on"}, {"color": "#262B24"}]},
-  {"featureType": "road", "elementType": "geometry", "stylers": [{"color": "#3A3634"}]},
-  {"featureType": "road", "elementType": "geometry.stroke", "stylers": [{"color": "#2A2625"}]},
-  {"featureType": "road", "elementType": "labels.text.fill", "stylers": [{"color": "#8A8480"}]},
-  {"featureType": "road.highway", "elementType": "geometry", "stylers": [{"color": "#4A4442"}]},
-  {"featureType": "road.arterial", "elementType": "geometry", "stylers": [{"color": "#423D3B"}]},
+  {"elementType": "labels.text.fill", "stylers": [{"color": "#8A8A8A"}]},
+  {"elementType": "labels.text.stroke", "stylers": [{"color": "#F7F7F7"}]},
+  {"featureType": "administrative.locality", "elementType": "labels.text.fill", "stylers": [{"color": "#6B6B6B"}]},
+  {"featureType": "administrative.neighborhood", "elementType": "labels.text.fill", "stylers": [{"color": "#9A9A9A"}]},
+  {"featureType": "administrative.land_parcel", "stylers": [{"visibility": "off"}]},
+  {"featureType": "poi", "elementType": "geometry", "stylers": [{"color": "#EDEDED"}]},
+  {"featureType": "poi", "elementType": "labels.text", "stylers": [{"visibility": "off"}]},
+  {"featureType": "poi.park", "elementType": "geometry", "stylers": [{"color": "#E6E6E6"}]},
+  {"featureType": "road", "elementType": "geometry.fill", "stylers": [{"color": "#FFFFFF"}]},
+  {"featureType": "road", "elementType": "geometry.stroke", "stylers": [{"color": "#E3E3E3"}]},
+  {"featureType": "road", "elementType": "labels.text.fill", "stylers": [{"color": "#A0A0A0"}]},
+  {"featureType": "road.highway", "elementType": "geometry.fill", "stylers": [{"color": "#FFFFFF"}]},
+  {"featureType": "road.highway", "elementType": "geometry.stroke", "stylers": [{"color": "#D6D6D6"}]},
+  {"featureType": "road.highway", "elementType": "labels.text.fill", "stylers": [{"color": "#7A7A7A"}]},
   {"featureType": "transit", "stylers": [{"visibility": "off"}]},
-  {"featureType": "water", "elementType": "geometry", "stylers": [{"color": "#17191C"}]},
-  {"featureType": "water", "elementType": "labels.text.fill", "stylers": [{"color": "#4E5356"}]}
+  {"featureType": "water", "elementType": "geometry", "stylers": [{"color": "#D9DCDF"}]},
+  {"featureType": "water", "elementType": "labels.text.fill", "stylers": [{"color": "#A3A7AB"}]}
 ]
 ''';
 
-const _frDays = ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche'];
+const _frDays = [
+  'lundi',
+  'mardi',
+  'mercredi',
+  'jeudi',
+  'vendredi',
+  'samedi',
+  'dimanche'
+];
 const _frDaysShort = ['Lun.', 'Mar.', 'Mer.', 'Jeu.', 'Ven.', 'Sam.', 'Dim.'];
 const _frMonthsShort = [
-  'janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin',
-  'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.',
+  'janv.',
+  'févr.',
+  'mars',
+  'avr.',
+  'mai',
+  'juin',
+  'juil.',
+  'août',
+  'sept.',
+  'oct.',
+  'nov.',
+  'déc.',
 ];
 
 String _two(int v) => v.toString().padLeft(2, '0');
@@ -85,18 +80,21 @@ String formatDayLabel(DateTime d, {DateTime? now}) {
 }
 
 /// Libellé de la puce de planification : « Demain 08:30 ».
-String formatScheduleChip(DateTime d) => '${formatDayLabel(d)} ${formatHour(d)}';
+String formatScheduleChip(DateTime d) =>
+    '${formatDayLabel(d)} ${formatHour(d)}';
 
 /// Libellé long : « mercredi 26 nov. à 08:30 ».
 String formatScheduleLong(DateTime d) =>
     '${_frDays[d.weekday - 1]} ${d.day} ${_frMonthsShort[d.month - 1]} à ${formatHour(d)}';
 
-/// « 12 500 » (séparateur de milliers).
-String formatFcfa(num value) {
-  final s = value.round().toString();
-  final buf = StringBuffer();
+/// Montant entier avec séparateur de milliers, sans monnaie : « 12 500 ».
+/// La monnaie s'affiche à côté, en plus petit, avec `currencyLabel`.
+String formatAmount(num value) {
+  final v = value.round();
+  final s = v.abs().toString();
+  final buf = StringBuffer(v < 0 ? '-' : '');
   for (var i = 0; i < s.length; i++) {
-    if (i > 0 && (s.length - i) % 3 == 0) buf.write(' ');
+    if (i > 0 && (s.length - i) % 3 == 0) buf.write(' ');
     buf.write(s[i]);
   }
   return buf.toString();

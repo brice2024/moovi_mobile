@@ -3,7 +3,7 @@ import 'dart:io';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import '../../theme/app_colors.dart';
+import '../../theme/moovi_tokens.dart';
 
 
 /// Avatar rond avec anneau orange et petit badge (crayon / appareil photo).
@@ -16,8 +16,8 @@ class ProfileAvatar extends StatelessWidget {
     this.file,
     this.badgeIcon = Icons.edit_rounded,
     this.onTap,
-    this.ringColor = AppColors.primary,
-    this.badgeColor = AppColors.primary,
+    this.ringColor = MooviColors2.action,
+    this.badgeColor = MooviColors2.action,
     this.badgeIconColor = Colors.white,
   });
 
@@ -125,14 +125,14 @@ class ProfileAvatar extends StatelessWidget {
   Widget _loading(ImageChunkEvent progress) {
     final total = progress.expectedTotalBytes;
     return Container(
-      color: AppColors.cream.withValues(alpha: 0.6),
+      color: MooviColors2.peach,
       alignment: Alignment.center,
       child: SizedBox(
         width: size * 0.32,
         height: size * 0.32,
         child: CircularProgressIndicator(
           strokeWidth: 3,
-          color: ringColor == Colors.white ? AppColors.primary : ringColor,
+          color: ringColor == Colors.white ? MooviColors2.action : ringColor,
           value: total != null && total > 0
               ? progress.cumulativeBytesLoaded / total
               : null,
@@ -142,7 +142,7 @@ class ProfileAvatar extends StatelessWidget {
   }
 
   Widget _placeholder() => Container(
-        color: AppColors.cream.withValues(alpha: 0.6),
-        child: Icon(Icons.person_rounded, size: size * 0.5, color: AppColors.primary),
+        color: MooviColors2.peach,
+        child: Icon(Icons.person_rounded, size: size * 0.5, color: MooviColors2.action),
       );
 }

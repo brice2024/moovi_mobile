@@ -1,21 +1,27 @@
-import '../../services/local_notifications.dart';
 import 'dart:async';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+
 import '../../services/api_client.dart';
 import '../../services/driver_service.dart';
+import '../../services/local_notifications.dart';
 import '../../services/realtime_service.dart';
+import '../../theme/moovi_tokens.dart';
 import '../driver_docs_verification_page.dart';
-import 'active_ride_page.dart';
-import 'driver_theme.dart';
-import 'ride_offer.dart';
-import 'ride_details_page.dart';
-import 'driver_profile_page.dart';
 import '../wallet/driver_wallet_page.dart';
-import '../wallet/recharge_wallet_sheet.dart';
+import '../wallet/recharge_wallet_page.dart';
+import '../wallet/wallet_widgets.dart';
+import 'active_ride_page.dart';
+import 'driver_profile_page.dart';
+import 'driver_theme.dart';
+import 'ride_details_page.dart';
+import 'ride_offer.dart';
 
+/// Accueil chauffeur (maquette 102) : carte claire plein écran, pastille
+/// « EN LIGNE » et courses disponibles en cartes flottantes.
 class OffersPage extends StatefulWidget {
   const OffersPage({super.key});
 
@@ -24,20 +30,23 @@ class OffersPage extends StatefulWidget {
 }
 
 class _OffersPageState extends State<OffersPage> {
-  // Coordonnées par défaut : Libreville, Gabon
-  static const _libreville = LatLng(0.4162, 9.4673);
-
   bool _isOnline = false;
   bool _switching = false;
+
+  /// Miroirs pour le profil chauffeur (maquette 106) ouvert par-dessus.
+  final _onlineNotifier = ValueNotifier<bool>(false);
+  final _switchingNotifier = ValueNotifier<bool>(false);
+
   LatLng? _driverLocation;
   GoogleMapController? _mapController;
+  String? _mapStyle;
 
   StreamSubscription<RealtimeEvent>? _offlineSub;
   StreamSubscription<RealtimeEvent>? _acceptedSub;
   StreamSubscription<Map<String, dynamic>>? _walletSub;
 
   /// Dernier état du portefeuille (un seul abonnement, fermé au dispose).
-  final _wallet = ValueNotifier<Map<String, dynamic>?>(null);
+  final _wallet = ValueNotifier<WalletInfo?>(null);
 
   /// Flux des courses disponibles, recréé à chaque passage en ligne (un flux
   /// `liveApi` ne peut être écouté qu'une fois).
@@ -71,10 +80,8 @@ class _OffersPageState extends State<OffersPage> {
     DriverService.instance.stopLocationHeartbeat();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text(
-            'Votre dossier chauffeur doit être validé avant de recevoir des courses.'),
-      ));
+      showDriverSnack(context,
+          'Votre dossier chauffeur doit être validé avant de recevoir des courses.');
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(builder: (_) => const DriverVerificationPage()),
       );
@@ -110,6 +117,9 @@ class _OffersPageState extends State<OffersPage> {
   @override
   void initState() {
     super.initState();
+    loadLightMapStyle().then((s) {
+      if (mounted) setState(() => _mapStyle = s);
+    });
     // Le serveur peut passer le chauffeur hors ligne (signal GPS perdu,
     // dossier suspendu…) : l'interrupteur suit immédiatement.
     _offlineSub = RealtimeService.instance
@@ -123,21 +133,22 @@ class _OffersPageState extends State<OffersPage> {
       if (!mounted || !_isOnline || _switching) return;
       DriverService.instance.stopLocationHeartbeat();
       setState(() {
-        _isOnline = false;
+        _setOnlineState(false);
         _rides = null;
       });
       final blocked = e.data['reason'] == 'wallet_blocked';
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        backgroundColor: blocked ? Colors.red : null,
-        content: Text(blocked
-            ? 'Solde insuffisant : vous êtes HORS LIGNE. Rechargez votre portefeuille.'
-            : 'Vous avez été mis HORS LIGNE (connexion perdue). Repassez en ligne pour recevoir des courses.'),
-      ));
+      showDriverSnack(
+        context,
+        blocked
+            ? 'Solde insuffisant : vous êtes HORS LIGNE. Rechargez votre wallet.'
+            : 'Vous avez été mis HORS LIGNE (connexion perdue). Repassez en ligne pour recevoir des courses.',
+        error: blocked,
+      );
     });
     _acceptedSub = RealtimeService.instance
         .on(const {'ride:accepted'}).listen(_onOfferAccepted);
-    _walletSub = DriverService.instance.streamDriverWallet().listen(
-          (w) => _wallet.value = w,
+    _walletSub = DriverService.instance.streamDriverWallet(perPage: 1).listen(
+          (w) => _wallet.value = WalletInfo(w),
           onError: (_) {},
         );
     _init();
@@ -149,6 +160,8 @@ class _OffersPageState extends State<OffersPage> {
     _acceptedSub?.cancel();
     _walletSub?.cancel();
     _wallet.dispose();
+    _onlineNotifier.dispose();
+    _switchingNotifier.dispose();
     // Quitter l'espace chauffeur = passer hors ligne.
     DriverService.instance.stopLocationHeartbeat();
     if (_isOnline) {
@@ -157,6 +170,16 @@ class _OffersPageState extends State<OffersPage> {
           .then((_) {}, onError: (_) {});
     }
     super.dispose();
+  }
+
+  void _setOnlineState(bool online) {
+    _isOnline = online;
+    _onlineNotifier.value = online;
+  }
+
+  void _setSwitching(bool value) {
+    _switching = value;
+    _switchingNotifier.value = value;
   }
 
   Future<void> _init() async {
@@ -199,7 +222,7 @@ class _OffersPageState extends State<OffersPage> {
         _mapController?.animateCamera(CameraUpdate.newLatLng(loc));
       }
     } catch (_) {
-      // Position par défaut Libreville
+      // Position par défaut : capitale du pays de l'utilisateur.
     }
   }
 
@@ -210,8 +233,8 @@ class _OffersPageState extends State<OffersPage> {
   /// ligne si le portefeuille est bloqué ou si le dossier n'est pas validé.
   Future<void> _setOnline(bool online, {bool silent = false}) async {
     if (_switching) return;
-    setState(() => _switching = true);
-    final loc = _driverLocation ?? _libreville;
+    setState(() => _setSwitching(true));
+    final loc = _driverLocation ?? defaultMapCenter();
     try {
       // Notifications système : nouvelles courses reçues en arrière-plan.
       if (online) await LocalNotifications.instance.requestPermission();
@@ -235,359 +258,256 @@ class _OffersPageState extends State<OffersPage> {
         return;
       }
       setState(() {
-        _isOnline = online;
+        _setOnlineState(online);
         _rides = online ? _newRidesStream() : null;
       });
       if (!silent) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(onRide
+        showDriverSnack(
+            context,
+            onRide
                 ? 'Course en cours : vous repasserez EN LIGNE automatiquement à la fin.'
                 : online
                     ? 'Vous êtes maintenant EN LIGNE'
-                    : 'Vous êtes HORS LIGNE'),
-            duration: const Duration(seconds: 2),
-          ),
-        );
+                    : 'Vous êtes HORS LIGNE');
       }
     } on ApiException catch (e) {
       DriverService.instance.stopLocationHeartbeat();
       if (!mounted) return;
       setState(() {
-        _isOnline = false;
+        _setOnlineState(false);
         _rides = null;
       });
       if (_isNotVerified(e)) {
         _openVerification();
         return;
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.message), backgroundColor: Colors.red),
-      );
-      if (e.code == 'WALLET_BLOCKED') {
-        showRechargeWalletSheet(context: context, driverId: _driverId);
-      }
+      showDriverSnack(context, e.message, error: true);
+      if (e.code == 'WALLET_BLOCKED') _openWalletAction();
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(errorMessage(e)), backgroundColor: Colors.red),
-      );
+      showDriverSnack(context, errorMessage(e), error: true);
     } finally {
-      if (mounted) setState(() => _switching = false);
+      if (mounted) setState(() => _setSwitching(false));
     }
   }
 
   Future<void> _toggleOnline() => _setOnline(!_isOnline);
 
-  Widget _walletBuilder(Widget Function(int balance, bool isBlocked) child) {
-    return ValueListenableBuilder<Map<String, dynamic>?>(
-      valueListenable: _wallet,
-      builder: (context, data, _) {
-        if (data == null) return child(0, false);
-        final balance = asNum(data['walletBalance'])?.toInt() ?? 0;
-        final isBlocked = data['isWalletBlocked'] == true || balance < 0;
-        return child(balance, isBlocked);
-      },
-    );
+  /// Recharge (si le Mobile Money est disponible dans le pays), sinon wallet.
+  void _openWalletAction() {
+    final wallet = _wallet.value;
+    if (rechargeAvailable(wallet)) {
+      openRechargeWallet(context, wallet: wallet);
+    } else {
+      _openWallet();
+    }
   }
+
+  void _openWallet() => Navigator.of(context)
+      .push(MaterialPageRoute(builder: (_) => const DriverWalletPage()));
+
+  void _openProfile() => Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => DriverProfilePage(
+          online: _onlineNotifier,
+          busy: _switchingNotifier,
+          onToggleOnline: _toggleOnline,
+        ),
+      ));
+
+  void _openRide(RideOffer offer) => Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => RideDetailsPage(offer: offer)));
 
   @override
   Widget build(BuildContext context) {
-    final initialPos = _driverLocation ?? _libreville;
+    final top = MediaQuery.of(context).padding.top;
+    final bottom = MediaQuery.of(context).padding.bottom;
+    final listPadding = EdgeInsets.fromLTRB(16, top + 72, 16, bottom + 24);
 
     return Scaffold(
+      backgroundColor: MooviColors2.chipGrey,
       body: Stack(children: [
         GoogleMap(
-          initialCameraPosition: CameraPosition(target: initialPos, zoom: 13),
+          initialCameraPosition:
+              CameraPosition(target: _driverLocation ?? defaultMapCenter(), zoom: 13),
+          style: _mapStyle,
           zoomControlsEnabled: false,
           myLocationEnabled: true,
-          myLocationButtonEnabled: true,
+          myLocationButtonEnabled: false,
+          mapToolbarEnabled: false,
+          compassEnabled: false,
           onMapCreated: (ctrl) => _mapController = ctrl,
         ),
+        Positioned.fill(
+          child: _isOnline ? _ridesList(listPadding) : _offlinePanel(listPadding),
+        ),
+        // En-tête : EN LIGNE, retour, avatar.
         SafeArea(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                  GestureDetector(
-                    onTap: _switching ? null : _toggleOnline,
-                    child: OnlineChip(online: _isOnline),
-                  ),
-                  Row(
-                    children: [
-                      // Solde du portefeuille PawaPay
-                      _walletBuilder((balance, isBlocked) {
-                        return GestureDetector(
-                          onTap: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                  builder: (_) => const DriverWalletPage()),
-                            );
-                          },
-                          child: Container(
-                            margin: const EdgeInsets.only(right: 8),
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 10, vertical: 6),
-                            decoration: BoxDecoration(
-                              color: isBlocked ? Colors.red : Colors.white,
-                              borderRadius: BorderRadius.circular(20),
-                              boxShadow: [
-                                BoxShadow(
-                                    color: Colors.black.withValues(alpha: .08),
-                                    blurRadius: 8)
-                              ],
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.account_balance_wallet_rounded,
-                                  size: 14,
-                                  color: isBlocked
-                                      ? Colors.white
-                                      : MooviColors.orange,
-                                ),
-                                const SizedBox(width: 6),
-                                Text(
-                                  '$balance FCFA',
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w800,
-                                    color: isBlocked
-                                        ? Colors.white
-                                        : MooviColors.dark,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
-                      }),
-                      RoundOrangeButton(
-                        icon: Icons.person_outline,
-                        onTap: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                              builder: (_) => const DriverProfilePage()),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      RoundOrangeButton(
-                        icon: Icons.arrow_back,
-                        onTap: () => Navigator.maybePop(context),
-                      ),
-                    ],
-                  ),
-                ]),
-
-                // Alerte solde insuffisant
-                _walletBuilder((balance, isBlocked) {
-                  if (!isBlocked) return const SizedBox.shrink();
-
-                  return Container(
-                    margin: const EdgeInsets.only(top: 10),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: Colors.red.shade700,
-                      borderRadius: BorderRadius.circular(12),
-                      boxShadow: [
-                        BoxShadow(
-                            color: Colors.red.withValues(alpha: 0.3), blurRadius: 8)
-                      ],
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.warning_amber_rounded,
-                            color: Colors.white, size: 20),
-                        const SizedBox(width: 8),
-                        const Expanded(
-                          child: Text(
-                            'Solde insuffisant pour commissions. Rechargez pour accepter des courses.',
-                            style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700),
-                          ),
-                        ),
-                        GestureDetector(
-                          onTap: () => showRechargeWalletSheet(
-                              context: context, driverId: _driverId),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: Colors.white,
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: const Text(
-                              'Recharger',
-                              style: TextStyle(
-                                  color: Colors.red,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w900),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                }),
-              ],
-            ),
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+            child: Row(children: [
+              OnlineChip(online: _isOnline, busy: _switching, onTap: _toggleOnline),
+              const Spacer(),
+              RoundOrangeButton(
+                icon: Icons.arrow_back_rounded,
+                tooltip: 'Quitter l\'espace chauffeur',
+                onTap: () => Navigator.maybePop(context),
+              ),
+              const SizedBox(width: 10),
+              DriverAvatarButton(onTap: _openProfile),
+            ]),
           ),
-        ),
-
-        // BottomSheet des offres de courses
-        DraggableScrollableSheet(
-          initialChildSize: .72,
-          minChildSize: .25,
-          maxChildSize: .92,
-          builder: (_, controller) {
-            if (!_isOnline) {
-              return Container(
-                decoration: const BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-                ),
-                padding: const EdgeInsets.all(24),
-                child: ListView(
-                  controller: controller,
-                  children: [
-                    const SizedBox(height: 24),
-                    const Icon(Icons.offline_bolt_rounded,
-                        size: 48, color: MooviColors.grey),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Vous êtes actuellement hors ligne',
-                      textAlign: TextAlign.center,
-                      style:
-                          TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'Passez en ligne pour recevoir les demandes de courses au Gabon.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 12, color: MooviColors.grey),
-                    ),
-                    const SizedBox(height: 16),
-                    Center(
-                      child: ElevatedButton(
-                        onPressed: _switching ? null : _toggleOnline,
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: MooviColors.orange,
-                          foregroundColor: Colors.white,
-                        ),
-                        child:
-                            Text(_switching ? 'Connexion…' : 'Passer en ligne'),
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            }
-
-            return StreamBuilder<List<Map<String, dynamic>>>(
-              stream: _rides ??= _newRidesStream(),
-              builder: (context, snapshot) {
-                final offers = (snapshot.data ?? const <Map<String, dynamic>>[])
-                    .map(RideOffer.fromApi)
-                    .toList();
-
-                return Container(
-                  decoration: const BoxDecoration(
-                    color: Colors.white,
-                    borderRadius:
-                        BorderRadius.vertical(top: Radius.circular(24)),
-                    boxShadow: [
-                      BoxShadow(color: Colors.black12, blurRadius: 10),
-                    ],
-                  ),
-                  child: ListView.separated(
-                    controller: controller,
-                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-                    itemCount: offers.length + 1,
-                    separatorBuilder: (_, __) => const SizedBox(height: 12),
-                    itemBuilder: (context, i) {
-                      if (i == 0) {
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Text(
-                                    '${offers.length} Course${offers.length > 1 ? 's' : ''} disponible${offers.length > 1 ? 's' : ''}',
-                                    style: const TextStyle(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.w800),
-                                  ),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 8, vertical: 3),
-                                    decoration: BoxDecoration(
-                                      color: MooviColors.orangeSoft,
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                    child: const Text(
-                                      'Gabon (FCFA)',
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        color: MooviColors.orange,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              if (snapshot.hasError && !snapshot.hasData) ...[
-                                const SizedBox(height: 12),
-                                Text(errorMessage(snapshot.error!),
-                                    style: const TextStyle(
-                                        fontSize: 12, color: Colors.red)),
-                              ] else if (offers.isEmpty) ...[
-                                const SizedBox(height: 24),
-                                const Center(
-                                  child: Text(
-                                    'Aucune demande de course à proximité pour le moment.\nLa liste se met à jour automatiquement.',
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(
-                                        fontSize: 12, color: MooviColors.grey),
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                        );
-                      }
-
-                      final offer = offers[i - 1];
-                      return OfferCard(
-                        offer: offer,
-                        onTap: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                              builder: (_) => RideDetailsPage(offer: offer)),
-                        ),
-                      );
-                    },
-                  ),
-                );
-              },
-            );
-          },
         ),
       ]),
     );
   }
+
+  /// Alerte solde faible / compte bloqué (tap = wallet).
+  Widget _walletWarning() {
+    return ValueListenableBuilder<WalletInfo?>(
+      valueListenable: _wallet,
+      builder: (context, w, _) {
+        if (w == null || (!w.isBlocked && !w.isLow)) return const SizedBox.shrink();
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: WalletAlertBanner(
+            wallet: w,
+            onTap: _openWallet,
+            onRecharge: _openWalletAction,
+            rechargeLabel: rechargeAvailable(w) ? 'Recharger' : 'Wallet',
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _ridesList(EdgeInsets padding) {
+    return StreamBuilder<List<Map<String, dynamic>>>(
+      stream: _rides ??= _newRidesStream(),
+      builder: (context, snapshot) {
+        final offers = (snapshot.data ?? const <Map<String, dynamic>>[])
+            .map(RideOffer.fromApi)
+            .toList();
+        final Widget? state;
+        if (snapshot.hasError && !snapshot.hasData) {
+          state = _InfoCard(
+            icon: Icons.cloud_off_rounded,
+            title: 'Courses indisponibles',
+            text: errorMessage(snapshot.error!),
+          );
+        } else if (!snapshot.hasData) {
+          state = const _InfoCard(
+            icon: Icons.radar_rounded,
+            title: 'Recherche des courses…',
+            text: 'Les demandes à proximité apparaissent ici en temps réel.',
+            loading: true,
+          );
+        } else if (offers.isEmpty) {
+          state = const _InfoCard(
+            icon: Icons.local_taxi_outlined,
+            title: 'Aucune demande pour le moment',
+            text: 'Restez en ligne : la liste se met à jour automatiquement.',
+          );
+        } else {
+          state = null;
+        }
+
+        return ListView(
+          padding: padding,
+          children: [
+            _walletWarning(),
+            if (state != null) state,
+            for (final offer in offers) ...[
+              OfferCard(offer: offer, onTap: () => _openRide(offer)),
+              const SizedBox(height: 14),
+            ],
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _offlinePanel(EdgeInsets padding) {
+    return ListView(
+      padding: padding,
+      children: [
+        _walletWarning(),
+        WhiteCard(
+          padding: const EdgeInsets.fromLTRB(20, 22, 20, 20),
+          child: Column(children: [
+            Container(
+              width: 60,
+              height: 60,
+              decoration: const BoxDecoration(
+                  color: MooviColors2.chipGrey, shape: BoxShape.circle),
+              child: const Icon(Icons.power_settings_new_rounded,
+                  size: 30, color: MooviColors2.textGrey),
+            ),
+            const SizedBox(height: 14),
+            const Text('Vous êtes hors ligne',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 6),
+            const Text(
+              'Passez en ligne pour recevoir les demandes de courses à proximité.',
+              textAlign: TextAlign.center,
+              style: MooviText.muted,
+            ),
+            const SizedBox(height: 18),
+            OrangeButton(
+              label: _switching ? 'Connexion…' : 'Passer en ligne',
+              icon: Icons.power_settings_new_rounded,
+              loading: _switching,
+              onPressed: _toggleOnline,
+            ),
+          ]),
+        ),
+      ],
+    );
+  }
 }
 
+class _InfoCard extends StatelessWidget {
+  const _InfoCard({
+    required this.icon,
+    required this.title,
+    required this.text,
+    this.loading = false,
+  });
+
+  final IconData icon;
+  final String title;
+  final String text;
+  final bool loading;
+
+  @override
+  Widget build(BuildContext context) => WhiteCard(
+        padding: const EdgeInsets.all(16),
+        child: Row(children: [
+          Container(
+            width: 46,
+            height: 46,
+            decoration:
+                const BoxDecoration(color: MooviColors2.peach, shape: BoxShape.circle),
+            child: loading
+                ? const Padding(
+                    padding: EdgeInsets.all(13),
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2.2, color: MooviColors2.orange),
+                  )
+                : Icon(icon, color: MooviColors2.orange),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 2),
+              Text(text, style: MooviText.muted.copyWith(fontSize: 12.5)),
+            ]),
+          ),
+        ]),
+      );
+}
+
+/// Carte d'une course disponible (maquette 102).
 class OfferCard extends StatelessWidget {
   final RideOffer offer;
   final VoidCallback? onTap;
@@ -595,71 +515,82 @@ class OfferCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isCar = offer.type == RideType.voiture;
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: MooviColors.border),
-          boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: .06), blurRadius: 8)],
-        ),
-        child: Column(children: [
-          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(color: MooviColors.bg, borderRadius: BorderRadius.circular(8)),
-              child: Row(children: [
-                Icon(isCar ? Icons.directions_car : Icons.two_wheeler,
-                    size: 12, color: MooviColors.orange),
-                const SizedBox(width: 4),
-                Text(offer.rideTypeName.toUpperCase(),
-                    style: const TextStyle(fontSize: 9, color: MooviColors.orange, fontWeight: FontWeight.w700)),
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(24),
+      elevation: 0,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(24),
+        onTap: onTap,
+        child: Ink(
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(24),
+            boxShadow: const [
+              BoxShadow(color: Color(0x1F000000), blurRadius: 20, offset: Offset(0, 8)),
+            ],
+          ),
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              VehicleTypeChip(isMoto: offer.isMoto),
+              const Spacer(),
+              Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                MonoLabel(offer.priceLabel,
+                    size: 9.5, weight: FontWeight.w700, color: MooviColors2.ink),
+                const SizedBox(height: 2),
+                Text(
+                  offer.money(offer.price),
+                  style: const TextStyle(
+                    fontFamily: MooviText.family,
+                    fontSize: 27,
+                    fontWeight: FontWeight.w700,
+                    color: MooviColors2.action,
+                    height: 1.1,
+                  ),
+                ),
               ]),
-            ),
-            const Spacer(),
-            Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              Text(offer.clientPrice ? 'PRIX PASSAGER' : 'ESTIMATION',
-                  style: const TextStyle(fontSize: 8, color: MooviColors.grey, fontWeight: FontWeight.w700)),
-              Text('${offer.price} FCFA',
-                  style: const TextStyle(fontSize: 20, color: MooviColors.orange, fontWeight: FontWeight.w800)),
+            ]),
+            if (offer.scheduledAt != null) ...[
+              const SizedBox(height: 8),
+              ScheduledBadge(offer.scheduledAt!, compact: true),
+            ],
+            const SizedBox(height: 12),
+            RouteLine(from: offer.from, to: offer.to),
+            const SizedBox(height: 12),
+            const Divider(height: 1, color: Color(0xFFF0F1F3)),
+            const SizedBox(height: 12),
+            Row(children: [
+              _stat('TEMPS', '${offer.minutes} min'),
+              const SizedBox(width: 18),
+              _stat('DISTANCE', '${offer.km} km'),
+              const Spacer(),
+              if (offer.estimatedPrice != null || !offer.isFixedPrice)
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: MooviEstimateChip(offer.mooviPrice, currency: offer.currency),
+                  ),
+                ),
             ]),
           ]),
-          if (offer.scheduledAt != null) ...[
-            const SizedBox(height: 6),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: ScheduledBadge(offer.scheduledAt!, compact: true),
-            ),
-          ],
-          const SizedBox(height: 8),
-          RouteLine(from: offer.from, to: offer.to),
-          const SizedBox(height: 12),
-          Row(children: [
-            _stat('TEMPS', '${offer.minutes} min'),
-            const SizedBox(width: 20),
-            _stat('DISTANCE', '${offer.km} km'),
-            const Spacer(),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(color: MooviColors.orangeSoft, borderRadius: BorderRadius.circular(8)),
-              child: const Row(children: [
-                Icon(Icons.bolt_rounded, size: 14, color: MooviColors.orange),
-                SizedBox(width: 4),
-                Text('Voir & Négocier',
-                    style: TextStyle(fontSize: 10, color: MooviColors.orange, fontWeight: FontWeight.w800)),
-              ]),
-            ),
-          ]),
-        ]),
+        ),
       ),
     );
   }
 
-  Widget _stat(String l, String v) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(l, style: const TextStyle(fontSize: 8, color: MooviColors.grey, fontWeight: FontWeight.w600)),
-        Text(v, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
-      ]);
+  Widget _stat(String label, String value) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          MonoLabel(label, size: 9, weight: FontWeight.w700, color: MooviColors2.orange),
+          const SizedBox(height: 3),
+          Text(value,
+              style: const TextStyle(
+                  fontFamily: MooviText.family,
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w600,
+                  color: MooviColors2.ink)),
+        ],
+      );
 }

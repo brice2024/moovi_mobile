@@ -1,19 +1,18 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:moovi/driversScreens/wallet/moovi_format.dart';
-import 'package:moovi/widgets/moovi_scaffold.dart';
+import 'package:moovi/widgets/moovi_scaffold.dart' show MooviHeader;
 
+import '../../driversScreens/test/driver_theme.dart' show MonoLabel, RouteLine;
 import '../../services/api_client.dart';
 import '../../services/realtime_service.dart';
+import '../../theme/moovi_countries.dart';
+import '../../theme/moovi_tokens.dart';
 import '../../widgets/moovi_refresh.dart';
 import '../../widgets/user_bottom_nav_bar.dart';
-import '../settings/settings_widgets.dart';
 
-const _green = Color(0xFF1FA45B);
-const _red = Color(0xFFC62828);
-
-/// Onglet « HISTORIQUE » : courses du passager (`GET /api/users/me/rides`),
-/// actualisées en temps réel.
+/// Onglet « Courses » : courses du passager (`GET /api/users/me/rides`),
+/// actualisées en temps réel et par « tirer pour rafraîchir ».
 class HistoryPage extends StatefulWidget {
   const HistoryPage({super.key});
 
@@ -51,62 +50,57 @@ class _HistoryPageState extends State<HistoryPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: MooviGradient.start,
-      body: MooviGradientBackground(
-        child: SafeArea(
-          bottom: false,
-          child: Column(
-            children: [
-              const MooviHeader(
-                  title: 'Historique des courses', showBack: false),
-              Expanded(
-                child: MooviRefresh(
-                  onRefresh: _refresh.call,
-                  child: StreamBuilder<List<Map<String, dynamic>>>(
-                    stream: _rides,
-                    builder: (context, snapshot) {
-                      if (snapshot.hasError && !snapshot.hasData) {
-                        return RefreshableFill(
-                          child: _Info(
-                            icon: Icons.error_outline_rounded,
-                            title: "Impossible de charger l'historique",
-                            text: errorMessage(snapshot.error!),
-                            onRetry: () => setState(() => _rides = _open()),
-                          ),
-                        );
-                      }
-                      if (!snapshot.hasData) {
-                        return const Center(
-                          child: CircularProgressIndicator(color: Colors.white),
-                        );
-                      }
-
-                      final rides = snapshot.data!;
-                      if (rides.isEmpty) {
-                        return const RefreshableFill(
-                          child: _Info(
-                            icon: Icons.history_toggle_off_rounded,
-                            title: 'Aucune course effectuée',
-                            text:
-                                'Vos prochains trajets au Gabon apparaîtront ici.',
-                          ),
-                        );
-                      }
-
-                      return ListView.separated(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        padding: EdgeInsets.fromLTRB(
-                            20, 4, 20, mooviNavBarInset(context)),
-                        itemCount: rides.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 12),
-                        itemBuilder: (context, i) => _RideCard(data: rides[i]),
+      backgroundColor: Colors.white,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            const MooviHeader(title: 'Mes courses', showBack: false),
+            Expanded(
+              child: MooviRefresh(
+                onRefresh: _refresh.call,
+                child: StreamBuilder<List<Map<String, dynamic>>>(
+                  stream: _rides,
+                  builder: (context, snapshot) {
+                    if (snapshot.hasError && !snapshot.hasData) {
+                      return RefreshableFill(
+                        child: _Info(
+                          icon: Icons.cloud_off_rounded,
+                          title: "Impossible de charger l'historique",
+                          text: errorMessage(snapshot.error!),
+                          onRetry: () => setState(() => _rides = _open()),
+                        ),
                       );
-                    },
-                  ),
+                    }
+                    if (!snapshot.hasData) {
+                      return const Center(
+                        child: CircularProgressIndicator(color: MooviColors2.action),
+                      );
+                    }
+
+                    final rides = snapshot.data!;
+                    if (rides.isEmpty) {
+                      return const RefreshableFill(
+                        child: _Info(
+                          icon: Icons.history_toggle_off_rounded,
+                          title: 'Aucune course effectuée',
+                          text: 'Vos prochains trajets apparaîtront ici.',
+                        ),
+                      );
+                    }
+
+                    return ListView.separated(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: EdgeInsets.fromLTRB(20, 4, 20, mooviNavBarInset(context)),
+                      itemCount: rides.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 12),
+                      itemBuilder: (context, i) => _RideCard(data: rides[i]),
+                    );
+                  },
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -114,6 +108,7 @@ class _HistoryPageState extends State<HistoryPage> {
 }
 
 (String, Color) _statusOf(Map<String, dynamic> d) {
+  const pending = Color(0xFFE07B00);
   if (d['isPaid'] == true) {
     final label = switch (d['paymentMethod']?.toString()) {
       'cash' => 'PAYÉ · ESPÈCES',
@@ -121,17 +116,17 @@ class _HistoryPageState extends State<HistoryPage> {
       'moovi_promo' => 'OFFERT PAR MOOVI',
       _ => 'PAYÉ',
     };
-    return (label, _green);
+    return (label, MooviColors2.success);
   }
   return switch (d['status']?.toString()) {
-    'searching' => ('RECHERCHE CHAUFFEUR', MooviGradient.end),
-    'accepted' => ('ACCEPTÉE', MooviGradient.end),
-    'driver_arrived' => ('CHAUFFEUR ARRIVÉ', MooviGradient.end),
-    'in_progress' => ('EN COURS', MooviGradient.end),
-    'completed' => ('À RÉGLER', MooviGradient.end),
-    'cancelled' => ('ANNULÉE', _red),
-    'expired' => ('EXPIRÉE', const Color(0xFF8A7A6A)),
-    _ => ('EN ATTENTE', MooviGradient.end),
+    'searching' => ('RECHERCHE CHAUFFEUR', pending),
+    'accepted' => ('ACCEPTÉE', MooviColors2.action),
+    'driver_arrived' => ('CHAUFFEUR ARRIVÉ', MooviColors2.action),
+    'in_progress' => ('EN COURS', MooviColors2.action),
+    'completed' => ('À RÉGLER', pending),
+    'cancelled' => ('ANNULÉE', MooviColors2.danger),
+    'expired' => ('EXPIRÉE', MooviColors2.textGrey),
+    _ => ('EN ATTENTE', pending),
   };
 }
 
@@ -143,30 +138,46 @@ class _RideCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final from = data['departureAddress']?.toString() ?? 'Point de départ';
     final to = data['destinationAddress']?.toString() ?? 'Destination';
-    final price = asNum(data['paidAmount']) ??
-        asNum(data['finalPrice']) ??
-        asNum(data['agreedPrice']) ??
+    num? positive(dynamic v) {
+      final n = asNum(v);
+      return n != null && n > 0 ? n : null;
+    }
+
+    final price = positive(data['paidAmount']) ??
+        positive(data['finalPrice']) ??
+        positive(data['agreedPrice']) ??
         asNum(data['price']) ??
         0;
     final (status, statusColor) = _statusOf(data);
     final rawStatus = data['status']?.toString();
     final inactive = rawStatus == 'cancelled' || rawStatus == 'expired';
+    final isMoto = data['rideType'] == 'moto';
 
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: MooviGradient.cardStrong,
+        color: Colors.white,
         borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: const Color(0xFFF0F1F3)),
+        boxShadow: MooviShape.softShadow,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              SettingsIconBox(
-                icon: data['rideType'] == 'moto'
-                    ? Icons.two_wheeler_rounded
-                    : Icons.directions_car_rounded,
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: MooviColors2.peach,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  isMoto ? Icons.two_wheeler_rounded : Icons.directions_car_rounded,
+                  color: MooviColors2.action,
+                  size: 22,
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -174,84 +185,34 @@ class _RideCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      formatFcfa(price),
+                      formatMoney(price, currency: data['currency']?.toString()),
                       style: TextStyle(
                         fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                        color: inactive
-                            ? kMooviInk.withValues(alpha: 0.45)
-                            : MooviGradient.brownCard,
+                        fontWeight: FontWeight.w700,
+                        color: inactive ? MooviColors2.textGrey : MooviColors2.ink,
+                        decoration: inactive ? TextDecoration.lineThrough : null,
                       ),
                     ),
-                    Text(
-                      formatRelativeDate(asDate(data['createdAt'])),
-                      style: TextStyle(
-                        fontSize: 11,
-                        letterSpacing: 0.5,
-                        fontWeight: FontWeight.w600,
-                        color: kMooviInk.withValues(alpha: 0.6),
-                      ),
-                    ),
+                    const SizedBox(height: 2),
+                    MonoLabel(formatRelativeDate(asDate(data['createdAt'])),
+                        size: 10, color: MooviColors2.textGrey),
                   ],
                 ),
               ),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                 decoration: BoxDecoration(
                   color: statusColor.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(20),
                 ),
-                child: Text(
-                  status,
-                  style: TextStyle(
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w800,
-                    color: statusColor,
-                  ),
-                ),
+                child: MonoLabel(status, size: 9, weight: FontWeight.w700, color: statusColor),
               ),
             ],
           ),
           const SizedBox(height: 14),
-          _Place(icon: Icons.radio_button_checked_rounded, text: from),
-          Padding(
-            padding: const EdgeInsets.only(left: 6),
-            child: Container(
-                width: 1.5,
-                height: 10,
-                color: kMooviInk.withValues(alpha: 0.25)),
-          ),
-          _Place(icon: Icons.location_on_rounded, text: to),
+          RouteLine(from: from, to: to, addressSize: 14),
         ],
       ),
-    );
-  }
-}
-
-class _Place extends StatelessWidget {
-  const _Place({required this.icon, required this.text});
-  final IconData icon;
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Icon(icon, size: 14, color: MooviGradient.end),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            text,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w500,
-              color: kMooviInk,
-            ),
-          ),
-        ),
-      ],
     );
   }
 }
@@ -279,11 +240,11 @@ class _Info extends StatelessWidget {
             Container(
               width: 84,
               height: 84,
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.2),
+              decoration: const BoxDecoration(
+                color: MooviColors2.peach,
                 shape: BoxShape.circle,
               ),
-              child: Icon(icon, size: 40, color: Colors.white),
+              child: Icon(icon, size: 40, color: MooviColors2.action),
             ),
             const SizedBox(height: 18),
             Text(
@@ -292,28 +253,20 @@ class _Info extends StatelessWidget {
               style: const TextStyle(
                 fontSize: 17,
                 fontWeight: FontWeight.w700,
-                color: Colors.white,
+                color: MooviColors2.ink,
               ),
             ),
             if (text != null) ...[
               const SizedBox(height: 6),
-              Text(
-                text!,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 13,
-                  height: 1.4,
-                  color: Colors.white.withValues(alpha: 0.85),
-                ),
-              ),
+              Text(text!, textAlign: TextAlign.center, style: MooviText.muted),
             ],
             if (onRetry != null) ...[
               const SizedBox(height: 14),
               OutlinedButton(
                 onPressed: onRetry,
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.white,
-                  side: const BorderSide(color: Colors.white),
+                  foregroundColor: MooviColors2.action,
+                  side: const BorderSide(color: MooviColors2.action),
                   shape: const StadiumBorder(),
                 ),
                 child: const Text('Réessayer'),

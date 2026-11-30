@@ -1,13 +1,20 @@
 import 'dart:async';
 
+import '../theme/moovi_countries.dart';
 import 'api_client.dart';
 
 /// Opérateur Mobile Money supporté par PawaPay
 class PawaPayOperator {
-  final String code; // Ex: AIRTEL_GAB, MOOV_GAB, MTN_MOMO_CMR
+  final String code; // Ex: TMONEY_TGO, MTN_MOMO_COG, ORANGE_SEN
   final String name; // Ex: Airtel Money
   final String brand; // airtel, moov, mtn, orange, wave, vodacom, celtiis, tnm, zamtel, telecel
-  final String prefix; // Ex: 07, 06, 67, 69
+
+  /// Préfixes nationaux habituels, séparés par des virgules (ex. « 77, 78 »).
+  /// HEURISTIQUE : la portabilité des numéros et les nouvelles tranches
+  /// rendent la détection approximative ; elle ne sert qu'à présélectionner
+  /// l'opérateur, jamais à remplacer un choix de l'utilisateur. Vide quand
+  /// l'opérateur n'a pas de tranche propre (ex. Wave).
+  final String prefix;
 
   const PawaPayOperator({
     required this.code,
@@ -15,6 +22,34 @@ class PawaPayOperator {
     required this.brand,
     this.prefix = '',
   });
+
+  /// Nom sans le pays : « Wave Sénégal » -> « Wave »,
+  /// « Moov Africa Togo (Flooz) » -> « Moov Africa (Flooz) ».
+  String get shortName => name
+      .replaceAll(
+          RegExp(r'\s+(Gabon|Togo|Congo|RDC|Sénégal|Ghana|Kenya|Rwanda|Uganda|'
+              r'Zambia|Tanzania|Malawi)(?=\s*\(|$)'),
+          '')
+      .trim();
+
+  /// Initiales du logo : « Orange Money » -> « OM ».
+  String get initials {
+    final words = shortName
+        .split('(')
+        .first
+        .split(RegExp(r'[\s\-]+'))
+        .where((w) => w.isNotEmpty && RegExp(r'[A-Za-z]').hasMatch(w[0]))
+        .toList();
+    if (words.isEmpty) return '?';
+    return words.take(2).map((w) => w[0].toUpperCase()).join();
+  }
+
+  /// Préfixes locaux habituels (« 07 », « 90 », …).
+  List<String> get prefixes => prefix
+      .split(',')
+      .map((p) => p.trim())
+      .where((p) => p.isNotEmpty)
+      .toList();
 }
 
 /// Pays supporté par PawaPay avec sa devise, indicatif et opérateurs
@@ -38,7 +73,12 @@ class PawaPayCountry {
   });
 }
 
-/// Registre officiel multi-pays PawaPay
+/// Registre officiel multi-pays PawaPay.
+///
+/// Préfixes des pays Moovi (Togo, Gabon, Sénégal) : meilleures tranches
+/// connues, alignées sur la détection de l'API (app/tools/pawapay.py). Ce
+/// sont des heuristiques (portabilité, nouvelles tranches) : à revoir si un
+/// opérateur ouvre une nouvelle tranche.
 const List<PawaPayCountry> kPawaPayCountries = [
   // 1. TOGO (Mixx by yas & Moov Africa)
   PawaPayCountry(
@@ -49,17 +89,19 @@ const List<PawaPayCountry> kPawaPayCountries = [
     currency: 'XOF',
     suggestedAmounts: [1000, 2000, 5000, 10000],
     operators: [
+      // Togocom / Yas (T-Money, Mixx) : 90 à 93, 70 à 72.
       PawaPayOperator(
         code: 'TMONEY_TGO',
         name: 'Mixx by yas (T-Money Togocom)',
         brand: 'mixx',
-        prefix: '90, 91, 92, 93, 70',
+        prefix: '90, 91, 92, 93, 70, 71, 72',
       ),
+      // Moov Africa Togo (Flooz) : 96 à 99, 78, 79.
       PawaPayOperator(
         code: 'MOOV_TGO',
         name: 'Moov Africa Togo (Flooz)',
         brand: 'moov',
-        prefix: '96, 97, 98, 99',
+        prefix: '96, 97, 98, 99, 78, 79',
       ),
     ],
   ),
@@ -72,9 +114,19 @@ const List<PawaPayCountry> kPawaPayCountries = [
     dialCode: '+241',
     currency: 'XAF',
     suggestedAmounts: [2000, 5000, 10000, 20000],
+    // Airtel : 074, 076, 077 (et toute la tranche 07x) ; Moov : 062, 065,
+    // 066 (et toute la tranche 06x). Saisie avec ou sans le 0 initial.
     operators: [
-      PawaPayOperator(code: 'AIRTEL_GAB', name: 'Airtel Money Gabon', brand: 'airtel', prefix: '07'),
-      PawaPayOperator(code: 'MOOV_GAB', name: 'Moov Money Gabon', brand: 'moov', prefix: '06'),
+      PawaPayOperator(
+          code: 'AIRTEL_GAB',
+          name: 'Airtel Money Gabon',
+          brand: 'airtel',
+          prefix: '074, 076, 077, 07'),
+      PawaPayOperator(
+          code: 'MOOV_GAB',
+          name: 'Moov Money Gabon',
+          brand: 'moov',
+          prefix: '062, 065, 066, 06'),
     ],
   ),
 
@@ -116,10 +168,13 @@ const List<PawaPayCountry> kPawaPayCountries = [
     dialCode: '+221',
     currency: 'XOF',
     suggestedAmounts: [2000, 5000, 10000, 20000],
+    // Orange : 77, 78 ; Free / Yas : 76. Wave n'a pas de tranche (compte
+    // rattaché à n'importe quel numéro) : jamais détecté, choisi par
+    // l'utilisateur. Expresso (70) n'est pas proposé par PawaPay / l'API.
     operators: [
-      PawaPayOperator(code: 'ORANGE_SEN', name: 'Orange Money', brand: 'orange', prefix: '77'),
-      PawaPayOperator(code: 'WAVE_SEN', name: 'Wave Sénégal', brand: 'wave', prefix: '76'),
-      PawaPayOperator(code: 'FREE_SEN', name: 'Free Money', brand: 'free', prefix: '78'),
+      PawaPayOperator(code: 'ORANGE_SEN', name: 'Orange Money', brand: 'orange', prefix: '77, 78'),
+      PawaPayOperator(code: 'FREE_SEN', name: 'Free Money', brand: 'free', prefix: '76'),
+      PawaPayOperator(code: 'WAVE_SEN', name: 'Wave Sénégal', brand: 'wave'),
     ],
   ),
 
@@ -296,6 +351,14 @@ class PawaPayDepositResult {
   final bool isSimulated;
   final double? walletBalance;
 
+  /// Montant crédité renvoyé par l'API (statut de la recharge).
+  final num? amount;
+
+  /// Code d'erreur de l'API (ex. `AMOUNT_OUT_OF_RANGE`) et ses détails
+  /// (ex. `{min, max}`).
+  final String? errorCode;
+  final Map<String, dynamic>? errorDetails;
+
   const PawaPayDepositResult({
     required this.success,
     required this.depositId,
@@ -304,6 +367,9 @@ class PawaPayDepositResult {
     this.errorMessage,
     this.isSimulated = false,
     this.walletBalance,
+    this.amount,
+    this.errorCode,
+    this.errorDetails,
   });
 
   bool get isCompleted => status.toUpperCase() == 'COMPLETED';
@@ -345,9 +411,18 @@ class PawaPayService {
 
   /// Charge l'environnement PawaPay et la liste des opérateurs acceptés par
   /// le serveur, pour ne proposer que des combinaisons valides.
-  Future<void> loadConfiguration() async {
+  ///
+  /// [ridePayment] : liste du règlement d'une course par le passager
+  /// (`GET /api/payments/mobile-money/countries`, ouverte à tout utilisateur
+  /// connecté) ; sinon liste des recharges chauffeur (`GET /api/wallet/countries`,
+  /// réservée aux chauffeurs).
+  Future<void> loadConfiguration({bool ridePayment = false}) async {
     try {
-      final data = await ApiClient.instance.request('GET', '/api/wallet/countries');
+      final data = await ApiClient.instance.request(
+          'GET',
+          ridePayment
+              ? '/api/payments/mobile-money/countries'
+              : '/api/wallet/countries');
       environment = data['environment']?.toString() ?? environment;
       final allowed = <String, Set<String>>{};
       for (final c in (data['countries'] as List? ?? const [])) {
@@ -378,14 +453,23 @@ class PawaPayService {
     } catch (_) {}
   }
 
-  /// Trouve un pays par son code (ex: GAB, CMR, CIV)
+  /// Pays PawaPay d'un code ISO alpha-3 (ex. TGO, COG, SEN), null si
+  /// PawaPay ne le prend pas en charge (ex. MAR).
+  static PawaPayCountry? countryFor(String? countryCode) {
+    final code = countryForCode(countryCode)?.iso3 ?? countryCode?.toUpperCase();
+    for (final c in PawaPayService.instance.countries) {
+      if (c.code == code) return c;
+    }
+    return null;
+  }
+
+  /// Trouve un pays par son code (ex: TGO, COG, SEN), sinon le pays Moovi
+  /// par défaut.
   static PawaPayCountry findCountry(String countryCode) {
     final list = PawaPayService.instance.countries;
-    return list.firstWhere(
-      (c) => c.code.toUpperCase() == countryCode.toUpperCase(),
-      orElse: () => list.firstWhere((c) => c.code == 'GAB',
-          orElse: () => list.first),
-    );
+    return countryFor(countryCode) ??
+        list.firstWhere((c) => c.code == kDefaultCountry.iso3,
+            orElse: () => list.first);
   }
 
   /// Détecte le pays à partir d'un numéro de téléphone international
@@ -397,7 +481,55 @@ class PawaPayService {
         return country;
       }
     }
-    return findCountry('GAB'); // Gabon par défaut
+    return findCountry(kDefaultCountry.iso3);
+  }
+
+  /// Nom du pays à partir de son code ISO (ex. TGO -> Togo).
+  static String countryName(String? countryCode) {
+    final moovi = countryForCode(countryCode);
+    if (moovi != null) return moovi.name;
+    final code = (countryCode ?? '').toUpperCase();
+    for (final c in kPawaPayCountries) {
+      if (c.code == code) return c.name;
+    }
+    return code;
+  }
+
+  /// Chiffres du numéro local, sans indicatif du pays.
+  static String localDigits(String phone, PawaPayCountry country) {
+    var digits = phone.replaceAll(RegExp(r'\D'), '');
+    final dial = country.dialCode.replaceAll('+', '');
+    if (digits.startsWith('00$dial')) digits = digits.substring(dial.length + 2);
+    if (digits.length > dial.length + 6 && digits.startsWith(dial)) {
+      digits = digits.substring(dial.length);
+    }
+    return digits;
+  }
+
+  /// Opérateur probable d'après le préfixe du numéro (préfixes de
+  /// [kPawaPayCountries]) ; null si aucun ne correspond.
+  ///
+  /// HEURISTIQUE (portabilité, nouvelles tranches) : à utiliser seulement
+  /// pour présélectionner un opérateur tant que l'utilisateur n'en a pas
+  /// choisi un. Le préfixe le plus long l'emporte (« 077 » avant « 07 »), et
+  /// le 0 initial est facultatif (« 077… » comme « 77… »).
+  static PawaPayOperator? detectOperator(PawaPayCountry country, String phone) {
+    final digits = localDigits(phone, country);
+    if (digits.length < 2) return null;
+    final national = digits.replaceFirst(RegExp(r'^0+'), '');
+    PawaPayOperator? best;
+    var bestLength = 0;
+    for (final op in country.operators) {
+      for (final p in op.prefixes) {
+        final core = p.replaceFirst(RegExp(r'^0+'), '');
+        if (core.isEmpty || core.length <= bestLength) continue;
+        if (national.startsWith(core)) {
+          best = op;
+          bestLength = core.length;
+        }
+      }
+    }
+    return best;
   }
 
   /// Retourne un numéro de test Sandbox officiel PawaPay pour simuler un succès
@@ -441,6 +573,30 @@ class PawaPayService {
         status: data['gatewayStatus']?.toString() ?? 'SUBMITTED',
         isSimulated: data['simulated'] == true,
       );
+    } on ApiException catch (e) {
+      final details = e.details;
+      final pendingId = details?['depositId']?.toString();
+      // Passerelle muette (502) : la demande a pu partir. La recharge reste
+      // « pending » côté API et sera créditée si le chauffeur la valide.
+      if (pendingId != null &&
+          pendingId.isNotEmpty &&
+          details?['status']?.toString().toUpperCase() == 'PENDING') {
+        return PawaPayDepositResult(
+          success: true,
+          depositId: pendingId,
+          status: 'SUBMITTED',
+          errorMessage: e.message,
+        );
+      }
+      return PawaPayDepositResult(
+        success: false,
+        depositId: pendingId ?? '',
+        status: 'FAILED',
+        errorMessage: errorMessage(e),
+        rejectionReason: e.code == 'PAYMENT_REJECTED' ? e.message : null,
+        errorCode: e.code,
+        errorDetails: details,
+      );
     } catch (e) {
       return PawaPayDepositResult(
         success: false,
@@ -463,15 +619,19 @@ class PawaPayService {
       // soit le statut brut renvoyé par la passerelle.
       if (txFailed && status.toUpperCase() != 'COMPLETED') status = 'FAILED';
       final upper = status.toUpperCase();
+      final reason = data['reason']?.toString() ??
+          (tx is Map ? tx['failureReason']?.toString() : null);
       return PawaPayDepositResult(
         success: upper == 'COMPLETED',
         depositId: depositId,
         status: status,
         isSimulated: data['simulated'] == true,
         walletBalance: asNum(data['walletBalance'])?.toDouble(),
+        amount:
+            asNum(data['amount']) ?? (tx is Map ? asNum(tx['amount']) : null),
         rejectionReason: txFailed || upper == 'FAILED' || upper == 'NOT_FOUND'
-            ? (tx is Map && (tx['failureReason']?.toString() ?? '').isNotEmpty
-                ? tx['failureReason'].toString()
+            ? ((reason ?? '').isNotEmpty
+                ? reason
                 : "Paiement refusé, annulé ou introuvable chez l'opérateur.")
             : null,
       );

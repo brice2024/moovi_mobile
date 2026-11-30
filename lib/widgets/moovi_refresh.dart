@@ -1,23 +1,31 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import 'moovi_scaffold.dart';
+import '../theme/moovi_tokens.dart';
 
 /// « Tirer pour rafraîchir » aux couleurs de Moovi (pages principales).
 ///
 /// [child] doit défiler : une liste avec [AlwaysScrollableScrollPhysics], ou
 /// un contenu fixe enveloppé dans [RefreshableFill].
 class MooviRefresh extends StatelessWidget {
-  const MooviRefresh({super.key, required this.onRefresh, required this.child});
+  const MooviRefresh({
+    super.key,
+    required this.onRefresh,
+    required this.child,
+    this.color = MooviColors2.action,
+  });
 
   final Future<void> Function() onRefresh;
   final Widget child;
+
+  /// Couleur de l'indicateur (orange-rouge par défaut).
+  final Color color;
 
   @override
   Widget build(BuildContext context) {
     return RefreshIndicator(
       onRefresh: onRefresh,
-      color: MooviGradient.end,
+      color: color,
       backgroundColor: Colors.white,
       child: child,
     );

@@ -32,8 +32,9 @@ class ContactService {
     }
   }
 
-  /// Temps d'arrivée estimé (minutes) en ville : ~25 km/h, détour compris.
-  static int etaMinutes(double fromLat, double fromLng, double toLat, double toLng) {
+  /// Distance routière approximative (km) : vol d'oiseau + 30 % de détour.
+  static double roadKm(
+      double fromLat, double fromLng, double toLat, double toLng) {
     const r = 6371.0;
     final dLat = (toLat - fromLat) * math.pi / 180;
     final dLng = (toLng - fromLng) * math.pi / 180;
@@ -42,7 +43,12 @@ class ContactService {
             math.cos(toLat * math.pi / 180) *
             math.sin(dLng / 2) *
             math.sin(dLng / 2);
-    final km = 2 * r * math.asin(math.sqrt(a)) * 1.3;
+    return 2 * r * math.asin(math.sqrt(a)) * 1.3;
+  }
+
+  /// Temps d'arrivée estimé (minutes) en ville : ~25 km/h, détour compris.
+  static int etaMinutes(double fromLat, double fromLng, double toLat, double toLng) {
+    final km = roadKm(fromLat, fromLng, toLat, toLng);
     return math.max(1, (km / 25 * 60).round());
   }
 }

@@ -3,6 +3,7 @@ import 'package:flutter/cupertino.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../../theme/moovi_tokens.dart';
 import 'ride_style.dart';
 
 /// Résultat du sélecteur : [at] == null signifie « Maintenant ».
@@ -70,14 +71,16 @@ class _SchedulePickerSheetState extends State<_SchedulePickerSheet> {
     if (start == null || start.isBefore(_min) || start.isAfter(_max)) {
       // Prochain créneau de 5 min après le minimum.
       final extra = (_minuteStep - _min.minute % _minuteStep) % _minuteStep;
-      start = DateTime(_min.year, _min.month, _min.day, _min.hour, _min.minute + extra);
+      start = DateTime(
+          _min.year, _min.month, _min.day, _min.hour, _min.minute + extra);
     }
     _day = DateUtils.dateOnly(start);
     if (!_days.contains(_day)) _day = _days.first;
     _hour = start.hour;
     _minute = (start.minute ~/ _minuteStep) * _minuteStep;
     _hourCtrl = FixedExtentScrollController(initialItem: _hour);
-    _minuteCtrl = FixedExtentScrollController(initialItem: _minute ~/ _minuteStep);
+    _minuteCtrl =
+        FixedExtentScrollController(initialItem: _minute ~/ _minuteStep);
   }
 
   @override
@@ -90,8 +93,7 @@ class _SchedulePickerSheetState extends State<_SchedulePickerSheet> {
   DateTime get _candidate =>
       DateTime(_day.year, _day.month, _day.day, _hour, _minute);
 
-  bool get _isValid =>
-      !_candidate.isBefore(_min) && !_candidate.isAfter(_max);
+  bool get _isValid => !_candidate.isBefore(_min) && !_candidate.isAfter(_max);
 
   @override
   Widget build(BuildContext context) {
@@ -124,13 +126,13 @@ class _SchedulePickerSheetState extends State<_SchedulePickerSheet> {
             style: TextStyle(
               fontSize: 20,
               fontWeight: FontWeight.w700,
-              color: RideColors.brown,
+              color: MooviColors2.brown,
             ),
           ),
           const SizedBox(height: 4),
           const Text(
             'Au moins 15 min à l\'avance, jusqu\'à 7 jours.',
-            style: TextStyle(fontSize: 12.5, color: RideColors.brownLabel),
+            style: TextStyle(fontSize: 12.5, color: MooviColors2.textGrey),
           ),
           const SizedBox(height: 16),
           SizedBox(
@@ -149,7 +151,8 @@ class _SchedulePickerSheetState extends State<_SchedulePickerSheet> {
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
-                      color: selected ? RideColors.orange : RideColors.cream,
+                      color:
+                          selected ? MooviColors2.action : MooviColors2.peach,
                       borderRadius: BorderRadius.circular(20),
                     ),
                     child: Text(
@@ -157,7 +160,7 @@ class _SchedulePickerSheetState extends State<_SchedulePickerSheet> {
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
-                        color: selected ? Colors.white : RideColors.brown,
+                        color: selected ? Colors.white : MooviColors2.brown,
                       ),
                     ),
                   ),
@@ -178,7 +181,9 @@ class _SchedulePickerSheetState extends State<_SchedulePickerSheet> {
                     onSelectedItemChanged: (i) => setState(() => _hour = i),
                     children: [
                       for (var h = 0; h < 24; h++)
-                        Center(child: Text(h.toString().padLeft(2, '0'), style: _wheelStyle)),
+                        Center(
+                            child: Text(h.toString().padLeft(2, '0'),
+                                style: _wheelStyle)),
                     ],
                   ),
                 ),
@@ -192,7 +197,9 @@ class _SchedulePickerSheetState extends State<_SchedulePickerSheet> {
                         setState(() => _minute = i * _minuteStep),
                     children: [
                       for (var m = 0; m < 60; m += _minuteStep)
-                        Center(child: Text(m.toString().padLeft(2, '0'), style: _wheelStyle)),
+                        Center(
+                            child: Text(m.toString().padLeft(2, '0'),
+                                style: _wheelStyle)),
                     ],
                   ),
                 ),
@@ -210,7 +217,7 @@ class _SchedulePickerSheetState extends State<_SchedulePickerSheet> {
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w600,
-              color: valid ? RideColors.brown : Colors.red.shade700,
+              color: valid ? MooviColors2.brown : MooviColors2.danger,
             ),
           ),
           const SizedBox(height: 16),
@@ -221,8 +228,8 @@ class _SchedulePickerSheetState extends State<_SchedulePickerSheet> {
                   onPressed: () =>
                       Navigator.pop(context, const ScheduleChoice(null)),
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: RideColors.brownMid,
-                    side: const BorderSide(color: RideColors.brownMid),
+                    foregroundColor: MooviColors2.brown,
+                    side: const BorderSide(color: MooviColors2.brown),
                     minimumSize: const Size.fromHeight(50),
                     shape: const StadiumBorder(),
                   ),
@@ -237,9 +244,9 @@ class _SchedulePickerSheetState extends State<_SchedulePickerSheet> {
                       ? () => Navigator.pop(context, ScheduleChoice(_candidate))
                       : null,
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: RideColors.orange,
+                    backgroundColor: MooviColors2.action,
                     foregroundColor: Colors.white,
-                    disabledBackgroundColor: RideColors.cream,
+                    disabledBackgroundColor: MooviColors2.peach,
                     minimumSize: const Size.fromHeight(50),
                     shape: const StadiumBorder(),
                     elevation: 0,
@@ -258,7 +265,7 @@ class _SchedulePickerSheetState extends State<_SchedulePickerSheet> {
   static const _wheelStyle = TextStyle(
     fontSize: 24,
     fontWeight: FontWeight.w600,
-    color: RideColors.brown,
+    color: MooviColors2.brown,
   );
 }
 
@@ -270,7 +277,7 @@ class _PickerOverlay extends StatelessWidget {
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 6),
       decoration: BoxDecoration(
-        color: RideColors.orange.withValues(alpha: 0.10),
+        color: MooviColors2.action.withValues(alpha: 0.10),
         borderRadius: BorderRadius.circular(12),
       ),
     );

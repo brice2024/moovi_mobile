@@ -1,6 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:moovi/widgets/moovi_scaffold.dart';
+import '../../theme/moovi_tokens.dart';
 
 import 'settings_widgets.dart';
 
@@ -22,7 +22,7 @@ class LanguagePage extends StatelessWidget {
               icon: Icons.language_rounded,
               title: 'Français',
               trailing: Icon(Icons.check_circle_rounded,
-                  color: MooviGradient.end, size: 24),
+                  color: MooviColors2.action, size: 24),
             ),
             for (final lang in _upcoming)
               Opacity(

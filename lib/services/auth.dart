@@ -32,6 +32,20 @@ class AuthService {
   /// renvoyé par l'API au dernier envoi).
   int resendCooldownSeconds = 30;
 
+  /// Vrai quand la session vient d'une connexion lancée depuis les écrans
+  /// d'authentification ([verifyOTPOrThrow], [phoneLogin]) et non d'une
+  /// restauration (ex. `refreshProfile` tardif de [restoreSession]).
+  bool _freshLogin = false;
+
+  /// Indique (une seule fois) si la dernière session publiée vient d'une
+  /// connexion depuis les écrans d'authentification. Lu par l'AuthWrapper
+  /// pour afficher « Numéro de téléphone vérifié ».
+  bool consumeFreshLogin() {
+    final fresh = _freshLogin;
+    _freshLogin = false;
+    return fresh;
+  }
+
   /// Restaure la session enregistrée au démarrage de l'application.
   Future<void> restoreSession() async {
     await ApiClient.instance.loadTokens();
@@ -75,40 +89,112 @@ class AuthService {
   }
 
   /// Vérifie le code OTP. Lève une [ApiException] avec le message de l'API
-  /// (code incorrect, expiré, trop de tentatives…).
-  Future<AppUser> verifyOTPOrThrow(String code) async {
+  /// (code incorrect, expiré, trop de tentatives, `TERMS_REQUIRED` pour un
+  /// nouveau compte qui n'a pas accepté les conditions…).
+  ///
+  /// [acceptTerms] : l'utilisateur a coché les conditions d'utilisation et la
+  /// politique de confidentialité. [firstName] / [lastName] (inscription) :
+  /// enregistrés juste après la vérification si le compte n'a pas encore de
+  /// nom (`PATCH /api/users/me`), avant de publier la session.
+  Future<AppUser> verifyOTPOrThrow(
+    String code, {
+    bool acceptTerms = false,
+    String? firstName,
+    String? lastName,
+  }) async {
     if (_pendingPhone == null) {
       throw const ApiException(
           'Aucun code demandé pour ce numéro.', 400, 'NO_PENDING_OTP');
     }
-    return _apply(await ApiClient.instance.request('POST', '/api/auth/otp/verify',
-        authenticated: false,
-        body: {'phoneNumber': _pendingPhone, 'code': code}));
+    return _apply(
+      await ApiClient.instance.request('POST', '/api/auth/otp/verify',
+          authenticated: false,
+          body: {
+            'phoneNumber': _pendingPhone,
+            'code': code,
+            'acceptTerms': acceptTerms,
+          }),
+      firstName: firstName,
+      lastName: lastName,
+    );
   }
 
   /// TEMPORAIRE (validation des stores) : connexion par numéro seul, sans
   /// code de vérification (`POST /api/auth/phone-login`). Refusée par l'API
   /// si PHONE_LOGIN_WITHOUT_OTP n'est pas activé sur le serveur.
-  Future<AppUser> phoneLogin(String phoneNumber) async {
+  ///
+  /// [acceptTerms] est obligatoire côté API pour créer un compte (sinon 422
+  /// `TERMS_REQUIRED`). [firstName] / [lastName] : mode « Créer un compte » ;
+  /// le nom n'est envoyé que s'il est renseigné (chaîne vide refusée).
+  Future<AppUser> phoneLogin(
+    String phoneNumber, {
+    String? firstName,
+    String? lastName,
+    bool acceptTerms = false,
+  }) async {
+    final first = firstName?.trim() ?? '';
+    final last = lastName?.trim() ?? '';
     return _apply(await ApiClient.instance.request('POST', '/api/auth/phone-login',
-        authenticated: false, body: {'phoneNumber': phoneNumber}));
+        authenticated: false,
+        body: {
+          'phoneNumber': phoneNumber,
+          'acceptTerms': acceptTerms,
+          if (first.isNotEmpty) 'firstName': first,
+          if (last.isNotEmpty) 'lastName': last,
+        }));
   }
 
-  Future<bool> verifyOTP(String code) async {
+  Future<bool> verifyOTP(String code, {bool acceptTerms = false}) async {
     try {
-      await verifyOTPOrThrow(code);
+      await verifyOTPOrThrow(code, acceptTerms: acceptTerms);
       return true;
     } catch (_) {
       return false;
     }
   }
 
-  Future<AppUser> _apply(Map<String, dynamic> data) async {
+  /// Enregistre le prénom (obligatoire) et le nom (facultatif) de
+  /// l'utilisateur connecté (`PATCH /api/users/me`).
+  Future<AppUser> updateName({required String firstName, String? lastName}) async {
+    final last = lastName?.trim() ?? '';
+    final data = await ApiClient.instance.request('PATCH', '/api/users/me', body: {
+      'firstName': firstName.trim(),
+      // Le nom est facultatif : une chaîne vide est refusée par l'API (422).
+      if (last.isNotEmpty) 'lastName': last,
+    });
+    final json = data['user'] is Map ? data['user'] as Map : data;
+    return _setUser(Map<String, dynamic>.from(json));
+  }
+
+  Future<AppUser> _apply(
+    Map<String, dynamic> data, {
+    String? firstName,
+    String? lastName,
+  }) async {
     await ApiClient.instance.saveTokens(
       access: data['accessToken']?.toString(),
       refresh: data['refreshToken']?.toString(),
     );
-    return _setUser(Map<String, dynamic>.from(data['user'] as Map? ?? const {}));
+    var json = Map<String, dynamic>.from(data['user'] as Map? ?? const {});
+    // Inscription avec vérification OTP : le nom saisi est enregistré avant
+    // de publier la session (sinon l'accueil demanderait le nom une 2e fois).
+    final first = firstName?.trim() ?? '';
+    final hasName = (json['firstName']?.toString().trim() ?? '').isNotEmpty;
+    if (first.isNotEmpty && !hasName) {
+      try {
+        final last = lastName?.trim() ?? '';
+        final res = await ApiClient.instance.request('PATCH', '/api/users/me', body: {
+          'firstName': first,
+          if (last.isNotEmpty) 'lastName': last,
+        });
+        final updated = res['user'] is Map ? res['user'] as Map : res;
+        json = Map<String, dynamic>.from(updated);
+      } catch (_) {
+        // Le nom sera redemandé après la connexion (fenêtre « Bienvenue »).
+      }
+    }
+    _freshLogin = true;
+    return _setUser(json);
   }
 
   AppUser _setUser(Map<String, dynamic> json) {
@@ -152,6 +238,7 @@ class AuthService {
     try {
       await _storage.delete(key: _userKey);
     } catch (_) {}
+    _freshLogin = false;
     AppSession.instance.setUser(null);
   }
 }

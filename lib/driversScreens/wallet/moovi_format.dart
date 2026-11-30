@@ -1,8 +1,9 @@
-// Petits utilitaires de mise en forme (FCFA, dates) sans dépendance à intl.
-// Les dates de l'API se lisent avec `asDate` (services/api_client.dart).
+// Petits utilitaires de mise en forme (nombres, dates) sans dépendance à intl.
+// Les montants se formatent avec `formatMoney` (theme/moovi_countries.dart),
+// les dates de l'API se lisent avec `asDate` (services/api_client.dart).
 
-/// 12500 -> "12 500 FCFA".
-String formatFcfa(num amount, {bool withSign = false}) {
+/// 12500 -> "12 500".
+String formatNumber(num amount) {
   final value = amount.round();
   final digits = value.abs().toString();
   final buf = StringBuffer();
@@ -10,8 +11,7 @@ String formatFcfa(num amount, {bool withSign = false}) {
     if (i > 0 && (digits.length - i) % 3 == 0) buf.write(' ');
     buf.write(digits[i]);
   }
-  final sign = value < 0 ? '-' : (withSign && value > 0 ? '+' : '');
-  return '$sign$buf FCFA';
+  return '${value < 0 ? '-' : ''}$buf';
 }
 
 /// Version compacte pour les axes de graphique : 12500 -> "12,5k".
@@ -49,16 +49,41 @@ const _monthsShort = [
   'déc.',
 ];
 
+/// Noms des mois en français (« Janvier » … « Décembre »).
+const kMonthsFr = [
+  'Janvier',
+  'Février',
+  'Mars',
+  'Avril',
+  'Mai',
+  'Juin',
+  'Juillet',
+  'Août',
+  'Septembre',
+  'Octobre',
+  'Novembre',
+  'Décembre',
+];
+
+/// Jours calendaires de [from] à [to] (dates locales). Calcul sur des dates
+/// UTC à minuit : un passage à l'heure d'été ou un changement de décalage
+/// (journée de 23 h ou 25 h) ne fausse pas le résultat.
+int _calendarDaysBetween(DateTime from, DateTime to) =>
+    DateTime.utc(to.year, to.month, to.day)
+        .difference(DateTime.utc(from.year, from.month, from.day))
+        .inDays;
+
 String _hm(DateTime d) =>
     '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+
+/// "14:30".
+String formatTime(DateTime d) => _hm(d);
 
 /// "AUJOURD'HUI, 14:30" / "HIER, 09:05" / "12 NOV., 14:30".
 String formatRelativeDate(DateTime? date, {bool upper = true}) {
   if (date == null) return upper ? "À L'INSTANT" : "À l'instant";
   final now = DateTime.now();
-  final today = DateTime(now.year, now.month, now.day);
-  final day = DateTime(date.year, date.month, date.day);
-  final diff = today.difference(day).inDays;
+  final diff = _calendarDaysBetween(date, now);
   String label;
   if (diff == 0) {
     label = "Aujourd'hui";
@@ -71,3 +96,25 @@ String formatRelativeDate(DateTime? date, {bool upper = true}) {
   final text = '$label, ${_hm(date)}';
   return upper ? text.toUpperCase() : text;
 }
+
+/// En-tête de groupe de l'historique : "AUJOURD'HUI", "HIER • 24 OCTOBRE",
+/// "22 OCTOBRE" (année ajoutée si différente).
+String formatDayHeader(DateTime day) {
+  final now = DateTime.now();
+  final d = DateTime(day.year, day.month, day.day);
+  final diff = _calendarDaysBetween(d, now);
+  final date =
+      '${d.day} ${kMonthsFr[d.month - 1]}${d.year != now.year ? ' ${d.year}' : ''}'
+          .toUpperCase();
+  if (diff == 0) return "AUJOURD'HUI";
+  if (diff == 1) return 'HIER • $date';
+  return date;
+}
+
+/// "Octobre 2024".
+String formatMonth(DateTime month) =>
+    '${kMonthsFr[month.month - 1]} ${month.year}';
+
+/// Paramètre `month` de l'API : "2024-10".
+String apiMonth(DateTime month) =>
+    '${month.year}-${month.month.toString().padLeft(2, '0')}';

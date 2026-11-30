@@ -1,9 +1,12 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../../theme/moovi_tokens.dart';
 import 'ride_style.dart';
 
-/// Pilule « Où allez-vous ? » + puce « Maintenant » + bouton profil (maquette 9).
+/// Barre du haut de l'accueil (maquette 77) : pilule orange douce
+/// « Où aller ? » contenant la puce grise « Maintenant » (planification), et
+/// bouton profil carré orange.
 class HomeSearchBar extends StatelessWidget {
   const HomeSearchBar({
     super.key,
@@ -24,23 +27,24 @@ class HomeSearchBar extends StatelessWidget {
       children: [
         Expanded(
           child: Material(
-            color: RideColors.orange,
-            elevation: 6,
-            shadowColor: Colors.black.withValues(alpha: 0.4),
-            borderRadius: BorderRadius.circular(26),
+            color: MooviColors2.soft,
+            elevation: 5,
+            shadowColor: Colors.black.withValues(alpha: 0.25),
+            borderRadius: BorderRadius.circular(28),
             child: InkWell(
-              borderRadius: BorderRadius.circular(26),
+              borderRadius: BorderRadius.circular(28),
               onTap: onSearchTap,
               child: SizedBox(
                 height: 54,
                 child: Row(
                   children: [
                     const SizedBox(width: 16),
-                    const Icon(Icons.near_me_rounded, color: Colors.white, size: 20),
+                    const Icon(Icons.near_me_outlined,
+                        color: Colors.white, size: 19),
                     const SizedBox(width: 8),
                     const Expanded(
                       child: Text(
-                        'Où allez-vous ?',
+                        'Où aller ?',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -60,21 +64,21 @@ class HomeSearchBar extends StatelessWidget {
                           onTap: onScheduleTap,
                           child: Container(
                             height: 44,
-                            constraints: const BoxConstraints(maxWidth: 170),
+                            constraints: const BoxConstraints(maxWidth: 176),
                             padding: const EdgeInsets.symmetric(horizontal: 12),
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                const Icon(Icons.access_time_filled_rounded,
-                                    color: RideColors.orange, size: 18),
-                                const SizedBox(width: 6),
+                                const Icon(Icons.watch_later_rounded,
+                                    color: MooviColors2.action, size: 18),
+                                const SizedBox(width: 7),
                                 Flexible(
                                   child: Text(
                                     scheduleLabel,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
-                                      color: RideColors.orange,
+                                      color: MooviColors2.action,
                                       fontSize: 14,
                                       fontWeight: FontWeight.w500,
                                     ),
@@ -82,7 +86,7 @@ class HomeSearchBar extends StatelessWidget {
                                 ),
                                 const SizedBox(width: 2),
                                 const Icon(Icons.keyboard_arrow_down_rounded,
-                                    color: RideColors.orange, size: 18),
+                                    color: MooviColors2.action, size: 18),
                               ],
                             ),
                           ),
@@ -96,23 +100,50 @@ class HomeSearchBar extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 10),
-        Material(
-          color: RideColors.orange,
-          elevation: 6,
-          shadowColor: Colors.black.withValues(alpha: 0.4),
-          borderRadius: BorderRadius.circular(16),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(16),
-            onTap: onProfileTap,
-            child: const SizedBox(
-              width: 50,
-              height: 50,
-              child: Icon(Icons.person_outline_rounded, color: Colors.white, size: 28),
-            ),
-          ),
+        MapSquareButton(
+          icon: Icons.person_outline_rounded,
+          tooltip: 'Profil',
+          onTap: onProfileTap,
+          size: 50,
         ),
       ],
     );
+  }
+}
+
+/// Bouton carré arrondi orange doux posé sur la carte (profil, recentrer).
+class MapSquareButton extends StatelessWidget {
+  const MapSquareButton({
+    super.key,
+    required this.icon,
+    required this.onTap,
+    this.tooltip,
+    this.size = 50,
+  });
+
+  final IconData icon;
+  final VoidCallback? onTap;
+  final String? tooltip;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final button = Material(
+      color: MooviColors2.soft,
+      elevation: 5,
+      shadowColor: Colors.black.withValues(alpha: 0.25),
+      borderRadius: BorderRadius.circular(MooviShape.radius),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(MooviShape.radius),
+        onTap: onTap,
+        child: SizedBox(
+          width: size,
+          height: size,
+          child: Icon(icon, color: Colors.white, size: size * 0.56),
+        ),
+      ),
+    );
+    return tooltip == null ? button : Tooltip(message: tooltip!, child: button);
   }
 }
 
@@ -127,9 +158,9 @@ class ScheduledRideChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: RideColors.cream,
+      color: Colors.white,
       elevation: 4,
-      shadowColor: Colors.black.withValues(alpha: 0.35),
+      shadowColor: Colors.black.withValues(alpha: 0.2),
       borderRadius: BorderRadius.circular(20),
       child: InkWell(
         borderRadius: BorderRadius.circular(20),
@@ -140,7 +171,7 @@ class ScheduledRideChip extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               const Icon(Icons.event_available_rounded,
-                  color: RideColors.orange, size: 18),
+                  color: MooviColors2.action, size: 18),
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
@@ -148,7 +179,7 @@ class ScheduledRideChip extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    color: RideColors.brown,
+                    color: MooviColors2.brown,
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
                   ),
@@ -157,7 +188,7 @@ class ScheduledRideChip extends StatelessWidget {
               if (onTap != null) ...[
                 const SizedBox(width: 4),
                 const Icon(Icons.chevron_right_rounded,
-                    color: RideColors.brownLabel, size: 18),
+                    color: MooviColors2.textGrey, size: 18),
               ],
             ],
           ),
@@ -196,12 +227,8 @@ class MapPickOverlay extends StatelessWidget {
           child: Center(
             child: Transform.translate(
               offset: const Offset(0, -22),
-              child: const Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.location_on, size: 46, color: RideColors.orange),
-                ],
-              ),
+              child: const Icon(Icons.location_on_rounded,
+                  size: 46, color: MooviColors2.action),
             ),
           ),
         ),
@@ -213,7 +240,7 @@ class MapPickOverlay extends StatelessWidget {
               decoration: BoxDecoration(
                 color: Colors.white,
                 shape: BoxShape.circle,
-                border: Border.all(color: RideColors.orange, width: 2),
+                border: Border.all(color: MooviColors2.action, width: 2),
               ),
             ),
           ),
@@ -225,14 +252,17 @@ class MapPickOverlay extends StatelessWidget {
           child: Material(
             color: Colors.white,
             elevation: 6,
-            borderRadius: BorderRadius.circular(18),
+            shadowColor: Colors.black.withValues(alpha: 0.25),
+            borderRadius: BorderRadius.circular(MooviShape.radiusLarge),
             child: Padding(
               padding: const EdgeInsets.fromLTRB(6, 6, 14, 6),
               child: Row(
                 children: [
                   IconButton(
                     onPressed: onCancel,
-                    icon: const Icon(Icons.arrow_back_rounded, color: RideColors.brown),
+                    tooltip: 'Retour',
+                    icon: const Icon(Icons.arrow_back_rounded,
+                        color: MooviColors2.action),
                   ),
                   Expanded(
                     child: Column(
@@ -243,25 +273,23 @@ class MapPickOverlay extends StatelessWidget {
                           style: const TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
-                            color: RideColors.brownLabel,
+                            color: MooviColors2.textGrey,
                           ),
                         ),
                         const SizedBox(height: 2),
-                        loading
-                            ? const Text(
-                                'Recherche de l\'adresse…',
-                                style: TextStyle(fontSize: 14, color: Colors.grey),
-                              )
-                            : Text(
-                                addressLabel,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
-                                  color: RideColors.brown,
-                                ),
-                              ),
+                        Text(
+                          loading ? 'Recherche de l\'adresse…' : addressLabel,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight:
+                                loading ? FontWeight.w400 : FontWeight.w600,
+                            color: loading
+                                ? MooviColors2.textGrey
+                                : MooviColors2.brown,
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -273,20 +301,18 @@ class MapPickOverlay extends StatelessWidget {
         Positioned(
           left: 24,
           right: 24,
-          bottom: bottomInset + 16,
+          bottom: bottomInset + 8,
           child: SizedBox(
-            height: 54,
+            height: 56,
             child: ElevatedButton.icon(
               onPressed: loading ? null : onConfirm,
               icon: const Icon(Icons.check_rounded),
-              label: const Text(
-                'Confirmer ce point',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-              ),
+              label: const Text('Confirmer ce point', style: MooviText.button),
               style: ElevatedButton.styleFrom(
-                backgroundColor: RideColors.orange,
+                backgroundColor: MooviColors2.action,
                 foregroundColor: Colors.white,
-                disabledBackgroundColor: RideColors.priceBox,
+                disabledBackgroundColor:
+                    MooviColors2.action.withValues(alpha: 0.45),
                 disabledForegroundColor: Colors.white,
                 shape: const StadiumBorder(),
                 elevation: 4,

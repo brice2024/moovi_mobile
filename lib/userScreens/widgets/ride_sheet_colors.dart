@@ -1,55 +1,53 @@
-import 'package:dotted_line/dotted_line.dart';
+import 'dart:math' as math;
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../../functions.dart';
 import '../../services/api_client.dart';
-import '../../services/itinéraire/directions_service.dart';
-import '../ride/ride_cards.dart';
+import '../../theme/moovi_countries.dart';
+import '../../theme/moovi_tokens.dart';
 import '../ride/ride_style.dart';
 import '../ride/schedule_picker.dart';
 
 /// ─────────────────────────────────────────────
-/// COULEURS (maquette 11 « Votre offre »)
-/// ─────────────────────────────────────────────
-class RideSheetColors {
-  RideSheetColors._();
-
-  static const Color sheetBackground = Colors.white;
-  static const Color card = RideColors.cream;
-  static const Color cardBorder = Color(0xFFFFD9B8);
-  static const Color label = Color(0xFFB07A45);
-  static const Color text = RideColors.brown;
-  static const Color accent = RideColors.orange;
-  static const Color priceBox = RideColors.priceBox;
-  static const Color primaryButton = RideColors.orange;
-  static const Color primaryButtonText = Colors.white;
-}
-
-/// ─────────────────────────────────────────────
 /// MODÈLE
 /// ─────────────────────────────────────────────
+
+/// Catégorie de course proposée (voiture ou moto, jamais « confort »).
 class RideOption {
   final String id;
   final String title;
   final String subtitle;
   final IconData icon;
 
-  /// Prix suggéré (FCFA).
-  final double price;
-
   const RideOption({
     required this.id,
     required this.title,
     required this.subtitle,
     required this.icon,
-    required this.price,
   });
-
 }
 
-/// Fourchette de prix d'une catégorie : prix suggéré par l'API selon la
-/// distance, minimum proposé (75 % du suggéré), plafond (3 × le suggéré).
+const List<RideOption> kRideOptions = [
+  RideOption(
+    id: 'voiture',
+    title: 'Voiture',
+    subtitle: '4 places',
+    icon: Icons.local_taxi_rounded,
+  ),
+  RideOption(
+    id: 'moto',
+    title: 'Moto',
+    subtitle: 'Itinéraire le plus rapide',
+    icon: Icons.two_wheeler_rounded,
+  ),
+];
+
+/// Bornes du sélecteur de prix d'une catégorie (`priceEstimates` de
+/// `/api/maps/routes/compute`) : estimation proposée telle quelle, minimum
+/// à 70 % de l'estimation, plafond à 3 × l'estimation, pas de l'API.
+/// Montants entiers.
 class RidePriceRange {
   const RidePriceRange({
     required this.suggested,
@@ -58,48 +56,38 @@ class RidePriceRange {
     required this.step,
   });
 
-  final double suggested;
-  final double min;
-  final double max;
-  final double step;
+  final int suggested;
+  final int min;
+  final int max;
+  final int step;
 
-  factory RidePriceRange.of(RideOption option, PriceEstimate? estimate) {
-    final step = (estimate?.step ?? 250).clamp(50, 1000).toDouble();
-    double round(double v) => (v / step).round() * step;
-    final floor = (estimate?.minPrice ?? 500).toDouble();
-    final ceiling = (estimate?.maxPrice ?? 50000).toDouble();
-    final suggested = round(
-      (estimate != null && estimate.recommendedPrice > 0
-              ? estimate.recommendedPrice
-              : option.price)
-          .toDouble(),
-    ).clamp(floor, ceiling).toDouble();
-    final min = round(suggested * 0.75).clamp(floor, suggested).toDouble();
-    final max = round(suggested * 3).clamp(suggested, ceiling).toDouble();
-    return RidePriceRange(suggested: suggested, min: min, max: max, step: step);
+  /// null tant que l'API n'a pas donné de prix pour la catégorie.
+  /// [minOverride] : minimum renvoyé par l'API (`PRICE_TOO_LOW`).
+  static RidePriceRange? of(RidePriceEstimate? estimate, {int? minOverride}) {
+    if (estimate == null) return null;
+    final min = math.max(estimate.min, minOverride ?? 0);
+    final max = math.max(min, math.max(estimate.max, estimate.estimate));
+    return RidePriceRange(
+      suggested: estimate.estimate.clamp(min, max),
+      min: min,
+      max: max,
+      step: math.max(1, estimate.step),
+    );
   }
+
+  int clamp(int price) => price.clamp(min, max);
+  int decrement(int price) => clamp(price - step);
+  int increment(int price) => clamp(price + step);
 }
 
-const List<RideOption> kRideOptions = [
-  RideOption(
-    id: 'voiture',
-    title: 'Voiture',
-    subtitle: '4 places • Course standard',
-    icon: Icons.local_taxi_rounded,
-    price: 2000,
-  ),
-  RideOption(
-    id: 'moto',
-    title: 'Moto',
-    subtitle: 'Le plus rapide en circulation',
-    icon: Icons.two_wheeler_rounded,
-    price: 1000,
-  ),
-];
+/// ─────────────────────────────────────────────
+/// PANNEAU « VOTRE OFFRE » (maquette 79)
+/// ─────────────────────────────────────────────
 
-/// ─────────────────────────────────────────────
-/// CARTE « VOTRE OFFRE » (maquette 11)
-/// ─────────────────────────────────────────────
+/// Panneau blanc pleine largeur : catégories (Voiture / Moto) avec délai
+/// d'approche et prix, sélecteur de prix noir « − 2 500 FCFA + », bouton
+/// « TROUVER UN CHAUFFEUR ». Le prix conseillé par l'API est proposé tel
+/// quel ; le client peut l'ajuster par pas dans les bornes de l'API.
 class RideSelectionSheet extends StatefulWidget {
   final double departureLat;
   final double departureLng;
@@ -113,18 +101,37 @@ class RideSelectionSheet extends StatefulWidget {
   final int? durationSeconds;
   final String? polyline;
 
-  /// Prix recommandés par l'API selon la distance (clé = catégorie).
-  final Map<String, PriceEstimate> priceEstimates;
+  /// Prix de l'API selon la distance (clé = catégorie).
+  final Map<String, RidePriceEstimate> priceEstimates;
+
+  /// Itinéraire (et donc prix) en cours de calcul.
+  final bool routeLoading;
+
+  /// Relance le calcul de l'itinéraire quand il a échoué.
+  final VoidCallback? onRetryRoute;
+
+  /// Délai d'approche du chauffeur le plus proche, par catégorie.
+  final Map<String, int?> etaMinutes;
+
+  /// Monnaie du client, si l'API ne la donne pas avec les prix.
+  final String? currency;
+
   final DateTime? scheduledAt;
-  final VoidCallback? onBack;
+
+  /// Changer l'heure planifiée (libellé « Course prévue … »).
+  final VoidCallback? onScheduleTap;
 
   /// L'heure planifiée n'est plus valable : l'écran repasse en « Maintenant ».
   final VoidCallback? onScheduleExpired;
-  final void Function(RideOption option, double price, String? rideId) onConfirm;
+
+  /// Message à afficher à l'utilisateur (erreur de création…).
+  final ValueChanged<String> onMessage;
+  final void Function(RideOption option, int price, String? rideId) onConfirm;
 
   const RideSelectionSheet({
     super.key,
     required this.onConfirm,
+    required this.onMessage,
     required this.departureLat,
     required this.departureLng,
     required this.destinationLat,
@@ -137,8 +144,12 @@ class RideSelectionSheet extends StatefulWidget {
     this.durationSeconds,
     this.polyline,
     this.priceEstimates = const {},
+    this.routeLoading = false,
+    this.onRetryRoute,
+    this.etaMinutes = const {},
+    this.currency,
     this.scheduledAt,
-    this.onBack,
+    this.onScheduleTap,
     this.onScheduleExpired,
   });
 
@@ -147,54 +158,81 @@ class RideSelectionSheet extends StatefulWidget {
 }
 
 class _RideSelectionSheetState extends State<RideSelectionSheet> {
-  late RideOption _selected;
-  late double _price;
+  RideOption _selected = kRideOptions.first;
+
+  /// Prix proposé (null tant que l'API n'a pas donné de prix).
+  int? _price;
+
+  /// Le client a modifié le prix conseillé.
+  bool _touched = false;
   bool _submitting = false;
 
-  RidePriceRange _rangeFor(RideOption option) =>
-      RidePriceRange.of(option, widget.priceEstimates[option.id]);
+  /// Minimum imposé par l'API après un refus `PRICE_TOO_LOW` (par catégorie).
+  final Map<String, int> _minOverride = {};
 
-  RidePriceRange get _range => _rangeFor(_selected);
+  RidePriceRange? _rangeFor(RideOption option) => RidePriceRange.of(
+        widget.priceEstimates[option.id],
+        minOverride: _minOverride[option.id],
+      );
+
+  RidePriceRange? get _range => _rangeFor(_selected);
+
+  /// Monnaie des prix de la catégorie (champ `currency` de l'API).
+  String? _currencyFor(RideOption option) =>
+      widget.priceEstimates[option.id]?.currency ?? widget.currency;
+
+  String get _minPercent => '${(kMinPriceRatio * 100).round()} %';
 
   @override
   void initState() {
     super.initState();
-    _selected = kRideOptions.first;
-    _price = _range.suggested;
+    _price = _range?.suggested;
   }
 
   @override
   void didUpdateWidget(covariant RideSelectionSheet oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // Les prix de l'API arrivent avec l'itinéraire : on recale le prix tant
-    // que l'utilisateur a gardé le prix suggéré.
+    // Les prix arrivent avec l'itinéraire (ou changent avec lui) : prix
+    // conseillé repris tant que le client n'y a pas touché.
     if (oldWidget.priceEstimates != widget.priceEstimates) {
-      final before =
-          RidePriceRange.of(_selected, oldWidget.priceEstimates[_selected.id]);
-      if (_price == before.suggested) _price = _range.suggested;
-      _price = _price.clamp(_range.min, _range.max).toDouble();
+      _minOverride.clear();
+      final range = _range;
+      if (range == null) {
+        _price = null;
+        _touched = false;
+      } else if (!_touched || _price == null) {
+        _price = range.suggested;
+        _touched = false;
+      } else {
+        _price = range.clamp(_price!);
+      }
     }
   }
 
   void _select(RideOption option) {
     setState(() {
       _selected = option;
-      _price = _rangeFor(option).suggested;
+      _price = _rangeFor(option)?.suggested;
+      _touched = false;
     });
   }
 
-  void _toast(String message) {
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
+  void _step(int Function(int) change) {
+    final price = _price;
+    if (price == null) return;
+    setState(() {
+      _price = change(price);
+      _touched = _price != _range?.suggested;
+    });
   }
 
   Future<void> _submit() async {
-    if (_submitting) return;
+    final price = _price;
+    if (_submitting || price == null) return;
     final at = widget.scheduledAt;
     if (at != null && at.isBefore(DateTime.now().add(kScheduleMinDelay))) {
       widget.onScheduleExpired?.call();
-      _toast('L\'heure planifiée est trop proche (15 min minimum) : '
+      widget.onMessage('L\'heure planifiée est trop proche (15 min minimum) : '
           'choisissez une autre heure ou commandez maintenant.');
       return;
     }
@@ -205,7 +243,7 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
         departureLng: widget.departureLng,
         destinationLat: widget.destinationLat,
         destinationLng: widget.destinationLng,
-        price: _price.round(),
+        price: price,
         departureAddress: widget.departureAddress,
         destinationAddress: widget.destinationAddress,
         rideType: _selected.id,
@@ -219,505 +257,363 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
       if (!mounted) return;
       setState(() => _submitting = false);
       if (rideId == null) {
-        _toast('Impossible de créer la course. Réessayez.');
+        widget.onMessage('Impossible de créer la course. Réessayez.');
         return;
       }
-      widget.onConfirm(_selected, _price, rideId);
+      widget.onConfirm(_selected, price, rideId);
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _submitting = false);
       final active = e.details?['activeRideId']?.toString();
       if (e.code == 'ACTIVE_RIDE_EXISTS' && active != null) {
         // Une course est déjà en cours : on la reprend.
-        _toast(e.message);
-        widget.onConfirm(_selected, _price, active);
+        widget.onMessage(e.message);
+        widget.onConfirm(_selected, price, active);
         return;
       }
       if (e.code == 'INVALID_SCHEDULE') {
         widget.onScheduleExpired?.call();
-        _toast('Heure de prise en charge invalide : entre 15 min et 7 jours '
-            'à l\'avance.');
+        widget.onMessage('Heure de prise en charge invalide : entre 15 min '
+            'et 7 jours à l\'avance.');
         return;
       }
-      // Ex. SCHEDULED_RIDE_EXISTS : date de la course déjà programmée.
-      _toast(errorMessage(e));
+      if (e.code == 'PRICE_TOO_LOW') {
+        // Prix sous 70 % de l'estimation : on remonte au minimum de l'API.
+        final min = asNum(e.details?['min'])?.round();
+        if (min != null) {
+          setState(() {
+            _minOverride[_selected.id] = min;
+            final range = _range;
+            if (range != null) {
+              _price = range.clamp(price);
+              _touched = _price != range.suggested;
+            }
+          });
+          widget.onMessage('Prix trop bas : minimum '
+              '${formatMoney(min, currency: _currencyFor(_selected))} '
+              '($_minPercent de l\'estimation).');
+          return;
+        }
+      }
+      // Ex. SCHEDULED_RIDE_EXISTS, PRICE_OUT_OF_RANGE.
+      widget.onMessage(errorMessage(e));
     } catch (e) {
       if (!mounted) return;
       setState(() => _submitting = false);
-      _toast(errorMessage(e));
+      widget.onMessage(errorMessage(e));
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: RideSheetColors.sheetBackground,
-      borderRadius: BorderRadius.circular(28),
-      elevation: 10,
-      shadowColor: Colors.black.withValues(alpha: 0.4),
-      clipBehavior: Clip.antiAlias,
+    final bottom = MediaQuery.of(context).padding.bottom;
+    final range = _range;
+    final at = widget.scheduledAt;
+    final currency = _currencyFor(_selected);
+    final minHint = range != null && _price != null && _price! <= range.min
+        ? 'Prix minimum : ${formatMoney(range.min, currency: currency)} '
+            '($_minPercent de l\'estimation)'
+        : null;
+
+    return Container(
+      width: double.infinity,
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
+        boxShadow: [
+          BoxShadow(
+              color: Color(0x1F000000), blurRadius: 20, offset: Offset(0, -4)),
+        ],
+      ),
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 18),
+        padding: EdgeInsets.fromLTRB(20, 24, 20, 14 + bottom),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              child: DestinationHeader(onBack: widget.onBack),
-            ),
-            const SizedBox(height: 14),
-            _RouteRecap(
-              from: widget.departureAddress,
-              to: widget.destinationAddress,
-              distance: widget.distanceText,
-              duration: widget.durationText,
-              scheduledAt: widget.scheduledAt,
-            ),
-            const SizedBox(height: 12),
-            _VehicleSelector(
-              selected: _selected,
-              priceFor: (o) => _rangeFor(o).suggested,
-              onSelect: _select,
-            ),
-            const SizedBox(height: 16),
-            _buildOfferTitle(),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: _PriceInfoCard(
-                    label: 'PRIX SUGGÉRÉ',
-                    value: formatFcfa(_range.suggested),
-                    onTap: () => setState(() => _price = _range.suggested),
+            for (final option in kRideOptions) ...[
+              _CategoryPill(
+                option: option,
+                selected: option.id == _selected.id,
+                eta: widget.etaMinutes[option.id],
+                price: _rangeFor(option)?.suggested,
+                currency: _currencyFor(option),
+                onTap: () => _select(option),
+              ),
+              const SizedBox(height: 12),
+            ],
+            const SizedBox(height: 4),
+            if (range != null && _price != null)
+              _PriceStepper(
+                price: _price!,
+                currency: currency,
+                canDecrease: _price! > range.min,
+                canIncrease: _price! < range.max,
+                onDecrease: () => _step(range.decrement),
+                onIncrease: () => _step(range.increment),
+              )
+            else
+              _PricePending(
+                loading: widget.routeLoading,
+                onRetry: widget.onRetryRoute,
+              ),
+            if (minHint != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  minHint,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: MooviColors2.action,
                   ),
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _PriceInfoCard(
-                    label: 'PRIX MINIMUM',
-                    value: formatFcfa(_range.min),
-                    onTap: () => setState(() => _price = _range.min),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Center(child: _PriceDisplay(price: _price)),
-            const SizedBox(height: 10),
-            _PriceSlider(
-              value: _price,
-              min: _range.min,
-              max: _range.max,
-              step: _range.step,
-              onChanged: (v) => setState(() => _price = v),
-            ),
-            const SizedBox(height: 16),
-            _PrimaryButton(
-              label: widget.scheduledAt == null
-                  ? 'Trouver un chauffeur'
-                  : 'Planifier la course',
-              loading: _submitting,
-              onTap: _submit,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildOfferTitle() {
-    return Row(
-      children: [
-        const Expanded(
-          child: Text(
-            'Votre offre',
-            style: TextStyle(
-              fontSize: 22,
-              fontWeight: FontWeight.w700,
-              color: RideSheetColors.text,
-            ),
-          ),
-        ),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-          decoration: BoxDecoration(
-            color: const Color(0xFFFFD2A8),
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: const Text(
-            'DEVISE : FCFA',
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.4,
-              color: RideSheetColors.text,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-/// Récapitulatif départ / destination + distance / durée.
-class _RouteRecap extends StatelessWidget {
-  const _RouteRecap({
-    required this.from,
-    required this.to,
-    required this.distance,
-    required this.duration,
-    this.scheduledAt,
-  });
-
-  final String from;
-  final String to;
-  final String distance;
-  final String duration;
-  final DateTime? scheduledAt;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
-      decoration: BoxDecoration(
-        color: RideSheetColors.card,
-        borderRadius: BorderRadius.circular(24),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(top: 18, bottom: 6),
-                  child: Column(
-                    children: [
-                      Container(
-                        width: 12,
-                        height: 12,
-                        decoration: BoxDecoration(
-                          color: RideColors.brownMid,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: const Color(0xFFE9C9A6), width: 2),
+              )
+            else if (range != null && _touched)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Center(
+                  child: GestureDetector(
+                    onTap: () => setState(() {
+                      _price = range.suggested;
+                      _touched = false;
+                    }),
+                    child: Text.rich(
+                      TextSpan(children: [
+                        TextSpan(
+                          text: 'Prix conseillé : '
+                              '${formatMoney(range.suggested, currency: currency)}  ',
                         ),
-                      ),
-                      const Expanded(
-                        child: DottedLine(
-                          direction: Axis.vertical,
-                          lineThickness: 1.5,
-                          dashLength: 2,
-                          dashGapLength: 3,
-                          dashColor: RideColors.brownMid,
+                        const TextSpan(
+                          text: 'Rétablir',
+                          style: TextStyle(
+                            color: MooviColors2.action,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
-                      ),
-                      Container(
-                        width: 10,
-                        height: 10,
-                        decoration: BoxDecoration(
-                          color: RideColors.brownMid,
-                          borderRadius: BorderRadius.circular(2),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const _SmallLabel('DÉPART'),
-                      _place(from),
-                      const SizedBox(height: 12),
-                      const _SmallLabel('DESTINATION'),
-                      _place(to),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          if (scheduledAt != null) ...[
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                const Icon(Icons.event_rounded, size: 18, color: RideColors.brownMid),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Course prévue ${formatScheduleLong(scheduledAt!)}',
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: RideColors.brownMid,
+                      ]),
+                      style: MooviText.muted.copyWith(fontSize: 12.5),
                     ),
                   ),
                 ),
-              ],
+              ),
+            if (at != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: InkWell(
+                  onTap: widget.onScheduleTap,
+                  borderRadius: BorderRadius.circular(10),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.event_rounded,
+                            size: 18, color: MooviColors2.action),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            'Course prévue ${formatScheduleLong(at)}',
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: MooviColors2.brown,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            const SizedBox(height: 16),
+            _FindDriverButton(
+              label:
+                  at == null ? 'TROUVER UN CHAUFFEUR' : 'PLANIFIER LA COURSE',
+              loading: _submitting,
+              onTap: _price == null ? null : _submit,
             ),
           ],
-          const SizedBox(height: 14),
-          Divider(height: 1, color: Colors.white.withValues(alpha: 0.8)),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              Expanded(
-                child: _Metric(
-                  icon: Icons.route_rounded,
-                  label: 'DISTANCE',
-                  value: distance.isEmpty ? '—' : distance,
-                ),
-              ),
-              Expanded(
-                child: _Metric(
-                  icon: Icons.schedule_rounded,
-                  label: 'DURÉE',
-                  value: duration.isEmpty ? '—' : duration,
-                ),
-              ),
-            ],
-          ),
-        ],
+        ),
       ),
     );
   }
-
-  Widget _place(String text) => Text(
-        text,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(
-          fontSize: 16,
-          fontWeight: FontWeight.w500,
-          color: RideSheetColors.text,
-        ),
-      );
 }
 
-class _SmallLabel extends StatelessWidget {
-  const _SmallLabel(this.text);
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => Text(
-        text,
-        style: const TextStyle(
-          fontSize: 10.5,
-          letterSpacing: 0.8,
-          fontWeight: FontWeight.w600,
-          color: RideSheetColors.label,
-        ),
-      );
-}
-
-class _Metric extends StatelessWidget {
-  const _Metric({required this.icon, required this.label, required this.value});
-
-  final IconData icon;
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Container(
-          width: 40,
-          height: 40,
-          decoration: BoxDecoration(
-            color: const Color(0xFFFFD2A8),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Icon(icon, size: 20, color: RideColors.brownMid),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _SmallLabel(label),
-              Text(
-                value,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                  color: RideSheetColors.text,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-/// Choix du type de véhicule (le prix en dépend).
-class _VehicleSelector extends StatelessWidget {
-  const _VehicleSelector({
+/// Pilule d'une catégorie : orange (#ED6731) si choisie, noire sinon.
+class _CategoryPill extends StatelessWidget {
+  const _CategoryPill({
+    required this.option,
     required this.selected,
-    required this.priceFor,
-    required this.onSelect,
-  });
-
-  final RideOption selected;
-  final double Function(RideOption option) priceFor;
-  final ValueChanged<RideOption> onSelect;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        for (var i = 0; i < kRideOptions.length; i++) ...[
-          if (i > 0) const SizedBox(width: 8),
-          Expanded(child: _vehicleChip(kRideOptions[i])),
-        ],
-      ],
-    );
-  }
-
-  Widget _vehicleChip(RideOption option) {
-    final isSelected = option.id == selected.id;
-    return GestureDetector(
-      onTap: () => onSelect(option),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
-        decoration: BoxDecoration(
-          color: isSelected ? RideColors.orange : Colors.white,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: isSelected ? RideColors.orange : RideSheetColors.cardBorder,
-            width: 1.2,
-          ),
-        ),
-        child: Column(
-          children: [
-            Icon(
-              option.icon,
-              size: 22,
-              color: isSelected ? Colors.white : RideColors.brownMid,
-            ),
-            const SizedBox(height: 2),
-            Text(
-              option.title,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: isSelected ? Colors.white : RideSheetColors.text,
-              ),
-            ),
-            Text(
-              '${formatFcfa(priceFor(option))} F',
-              style: TextStyle(
-                fontSize: 11,
-                color: isSelected
-                    ? Colors.white.withValues(alpha: 0.9)
-                    : RideSheetColors.label,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _PriceInfoCard extends StatelessWidget {
-  const _PriceInfoCard({
-    required this.label,
-    required this.value,
+    required this.eta,
+    required this.price,
+    required this.currency,
     required this.onTap,
   });
 
-  final String label;
-  final String value;
+  final RideOption option;
+  final bool selected;
+  final int? eta;
+  final int? price;
+  final String? currency;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
-        decoration: BoxDecoration(
-          color: RideColors.creamLight,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: RideSheetColors.cardBorder),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              label,
-              style: const TextStyle(
-                fontSize: 10.5,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.4,
-                color: RideColors.orange,
+    final subtitle =
+        eta == null ? option.subtitle : '${option.subtitle} • $eta min';
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          height: 74,
+          padding: const EdgeInsets.fromLTRB(12, 0, 22, 0),
+          decoration: BoxDecoration(
+            color: selected ? MooviColors2.selected : MooviColors2.ink,
+            borderRadius: BorderRadius.circular(37),
+            border: selected
+                ? Border.all(color: Colors.white, width: 2)
+                : Border.all(color: MooviColors2.ink, width: 2),
+            boxShadow: selected
+                ? [
+                    BoxShadow(
+                      color: MooviColors2.selected.withValues(alpha: 0.4),
+                      blurRadius: 14,
+                      offset: const Offset(0, 6),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.14),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(option.icon, color: Colors.white, size: 24),
               ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              value,
-              style: const TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w700,
-                color: RideSheetColors.text,
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      option.title,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.85),
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ],
+              const SizedBox(width: 8),
+              Text(
+                price == null ? '—' : formatMoney(price, currency: currency),
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 17,
+                  fontWeight: FontWeight.w800,
+                  fontStyle: FontStyle.italic,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-class _PriceDisplay extends StatelessWidget {
-  const _PriceDisplay({required this.price});
-  final double price;
+/// Sélecteur de prix noir : « − 2 500 FCFA [billet] + ».
+class _PriceStepper extends StatelessWidget {
+  const _PriceStepper({
+    required this.price,
+    required this.currency,
+    required this.canDecrease,
+    required this.canIncrease,
+    required this.onDecrease,
+    required this.onIncrease,
+  });
+
+  final int price;
+  final String? currency;
+  final bool canDecrease;
+  final bool canIncrease;
+  final VoidCallback onDecrease;
+  final VoidCallback onIncrease;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(20, 6, 16, 6),
+      height: 64,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
       decoration: BoxDecoration(
-        color: RideSheetColors.priceBox,
-        borderRadius: BorderRadius.circular(14),
-        boxShadow: [
-          BoxShadow(
-            color: RideColors.orange.withValues(alpha: 0.25),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        color: MooviColors2.ink,
+        borderRadius: BorderRadius.circular(32),
       ),
       child: Row(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.baseline,
-        textBaseline: TextBaseline.alphabetic,
         children: [
-          Text(
-            formatFcfa(price),
-            style: const TextStyle(
-              fontSize: 40,
-              fontWeight: FontWeight.w800,
-              color: Colors.black,
+          _StepButton(
+            icon: Icons.remove_rounded,
+            tooltip: 'Baisser le prix',
+            onTap: canDecrease ? onDecrease : null,
+          ),
+          Expanded(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Text(
+                    formatAmount(price),
+                    style: const TextStyle(
+                      color: Color(0xFFDADADA),
+                      fontSize: 26,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.5,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    currencyLabel(currency),
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  const Icon(Icons.payments_rounded,
+                      color: MooviColors2.success, size: 20),
+                ],
+              ),
             ),
           ),
-          const SizedBox(width: 8),
-          const Text(
-            'FCFA',
-            style: TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.w700,
-              color: RideSheetColors.text,
-            ),
+          _StepButton(
+            icon: Icons.add_rounded,
+            tooltip: 'Augmenter le prix',
+            onTap: canIncrease ? onIncrease : null,
           ),
         ],
       ),
@@ -725,114 +621,145 @@ class _PriceDisplay extends StatelessWidget {
   }
 }
 
-class _PriceSlider extends StatelessWidget {
-  const _PriceSlider({
-    required this.value,
-    required this.min,
-    required this.max,
-    required this.step,
-    required this.onChanged,
-  });
+class _StepButton extends StatelessWidget {
+  const _StepButton({required this.icon, required this.tooltip, this.onTap});
 
-  final double value;
-  final double min;
-  final double max;
-  final double step;
-  final ValueChanged<double> onChanged;
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    final divisions = ((max - min) / step).round();
-    final mid = ((min + max) / 2 / step).round() * step;
-    const labelStyle = TextStyle(
-      fontSize: 11,
-      fontWeight: FontWeight.w600,
-      letterSpacing: 0.4,
-      color: RideSheetColors.label,
-    );
-    return Column(
-      children: [
-        Container(
-          height: 34,
-          decoration: BoxDecoration(
-            color: RideColors.cream,
-            borderRadius: BorderRadius.circular(17),
-          ),
-          child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              trackHeight: 22,
-              activeTrackColor: RideColors.orange,
-              inactiveTrackColor: RideColors.creamLight,
-              thumbColor: RideColors.brownMid,
-              overlayColor: RideColors.orange.withValues(alpha: 0.15),
-              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 13),
-              trackShape: const RoundedRectSliderTrackShape(),
-              showValueIndicator: ShowValueIndicator.never,
-              tickMarkShape: SliderTickMarkShape.noTickMark,
-            ),
-            child: Slider(
-              value: value.clamp(min, max),
-              min: min,
-              max: max,
-              divisions: divisions > 0 ? divisions : null,
-              onChanged: max > min ? onChanged : null,
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: const Color(0xFF2E2E2E),
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            width: 46,
+            height: 46,
+            child: Icon(
+              icon,
+              size: 20,
+              color: onTap == null
+                  ? Colors.white.withValues(alpha: 0.3)
+                  : Colors.white,
             ),
           ),
         ),
-        const SizedBox(height: 8),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text('${formatFcfa(min)} FCFA', style: labelStyle),
-              Text('${formatFcfa(mid)} FCFA', style: labelStyle),
-              Text('${formatFcfa(max)} FCFA', style: labelStyle),
-            ],
-          ),
-        ),
-      ],
+      ),
     );
   }
 }
 
-/// ─────────────────────────────────────────────
-/// BOUTON PRINCIPAL
-/// ─────────────────────────────────────────────
-class _PrimaryButton extends StatelessWidget {
-  final String label;
-  final bool loading;
-  final VoidCallback onTap;
+/// Prix pas encore connu : calcul en cours, ou échec avec « Réessayer ».
+class _PricePending extends StatelessWidget {
+  const _PricePending({required this.loading, this.onRetry});
 
-  const _PrimaryButton({
+  final bool loading;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 64,
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      decoration: BoxDecoration(
+        color: MooviColors2.ink,
+        borderRadius: BorderRadius.circular(32),
+      ),
+      child: loading
+          ? const Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                      strokeWidth: 2, color: Colors.white),
+                ),
+                SizedBox(width: 12),
+                Text('Calcul du prix…',
+                    style: TextStyle(color: Colors.white, fontSize: 14)),
+              ],
+            )
+          : Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'Prix indisponible pour ce trajet.',
+                    style: TextStyle(color: Colors.white, fontSize: 13.5),
+                  ),
+                ),
+                if (onRetry != null)
+                  TextButton(
+                    onPressed: onRetry,
+                    style: TextButton.styleFrom(
+                        foregroundColor: MooviColors2.soft),
+                    child: const Text('Réessayer',
+                        style: TextStyle(fontWeight: FontWeight.w700)),
+                  ),
+              ],
+            ),
+    );
+  }
+}
+
+/// Bouton « TROUVER UN CHAUFFEUR → ».
+class _FindDriverButton extends StatelessWidget {
+  const _FindDriverButton({
     required this.label,
     required this.onTap,
     this.loading = false,
   });
 
+  final String label;
+  final bool loading;
+  final VoidCallback? onTap;
+
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      height: 56,
+      height: 60,
       child: ElevatedButton(
         onPressed: loading ? null : onTap,
         style: ElevatedButton.styleFrom(
-          backgroundColor: RideSheetColors.primaryButton,
-          foregroundColor: RideSheetColors.primaryButtonText,
-          disabledBackgroundColor: RideSheetColors.priceBox,
+          backgroundColor: MooviColors2.action,
+          foregroundColor: Colors.white,
+          disabledBackgroundColor: MooviColors2.action.withValues(alpha: 0.45),
+          disabledForegroundColor: Colors.white,
           shape: const StadiumBorder(),
-          elevation: 6,
-          shadowColor: RideColors.orange.withValues(alpha: 0.4),
+          elevation: 4,
+          shadowColor: MooviColors2.action.withValues(alpha: 0.4),
+          padding: const EdgeInsets.symmetric(horizontal: 24),
         ),
         child: loading
             ? const SizedBox(
                 width: 22,
                 height: 22,
-                child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.4),
+                child: CircularProgressIndicator(
+                    color: Colors.white, strokeWidth: 2.4),
               )
-            : Text(
-                label,
-                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+            : Stack(
+                alignment: Alignment.center,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 28),
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: MooviText.button.copyWith(letterSpacing: 0.4),
+                    ),
+                  ),
+                  const Align(
+                    alignment: Alignment.centerRight,
+                    child: Icon(Icons.arrow_forward_rounded, size: 22),
+                  ),
+                ],
               ),
       ),
     );

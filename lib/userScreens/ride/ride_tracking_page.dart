@@ -11,6 +11,9 @@ import '../../services/api_client.dart';
 import '../../services/contact_service.dart';
 import '../../services/driver_service.dart';
 import '../../services/itinéraire/directions_service.dart';
+import '../../services/messaging_service.dart';
+import '../../theme/moovi_tokens.dart';
+import '../../widgets/ride_chat_page.dart';
 import '../widgets/driver_offers_sheet.dart';
 import 'ride_cards.dart';
 import 'ride_completed_page.dart';
@@ -18,7 +21,9 @@ import 'ride_style.dart';
 import 'vehicle_markers.dart';
 
 /// Résultat renvoyé à la carte d'accueil quand le suivi se ferme.
-enum RideTrackingResult { finished, cancelled, kept }
+/// [searching] : le chauffeur a annulé avant la prise en charge, la course
+/// est de nouveau en recherche (retour aux propositions).
+enum RideTrackingResult { finished, cancelled, kept, searching }
 
 /// Statuts de course renvoyés par l'API.
 class RideStatus {
@@ -42,9 +47,10 @@ LatLng? driverPositionOf(Map<String, dynamic> ride) {
   return LatLng(lat.toDouble(), lng.toDouble());
 }
 
-/// Suivi de la course côté client (maquettes 13, 14 et 15) :
-/// chauffeur en route (`accepted`), arrivé (`driver_arrived`), course en
-/// cours (`in_progress`), puis fin de course (`completed`, maquette 16).
+/// Suivi de la course côté client (maquettes 81 à 87 et 95 à 101) :
+/// chauffeur en route (`accepted`), arrivé (`driver_arrived`), course
+/// démarrée (`in_progress`), fin de course (`completed`) puis « Paiement »
+/// qui ouvre la fin de course (maquette 88) par-dessus la carte.
 ///
 /// Les données viennent de `DriverService.streamRide` : rechargées à chaque
 /// événement de statut, position du chauffeur appliquée en direct depuis
@@ -82,14 +88,22 @@ class RideTrackingPage extends StatefulWidget {
 }
 
 class _RideTrackingPageState extends State<RideTrackingPage> {
+  /// Durée d'affichage de « Fin de course » avant le bouton « Paiement ».
+  static const _endOfRidePause = Duration(milliseconds: 2500);
+
   final Completer<GoogleMapController> _map = Completer();
   final DirectionsService _directions = DirectionsService();
 
   StreamSubscription<Map<String, dynamic>>? _rideSub;
+  StreamSubscription<RideChatMessage>? _messagesSub;
   Timer? _ticker;
+  Timer? _paymentTimer;
 
   String _status = RideStatus.accepted;
   Map<String, dynamic> _ride = const {};
+
+  /// Dernier état de la course, partagé avec la feuille de fin de course.
+  final ValueNotifier<Map<String, dynamic>> _rideUpdates = ValueNotifier({});
   DriverOffer? _offer;
   LatLng? _driverPos;
   double _driverHeading = 0;
@@ -103,9 +117,19 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
   DateTime _routeAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _routing = false;
 
-  // Valeurs de référence pour la barre d'avancement.
-  int? _initialEtaSeconds;
+  /// Longueur du trajet départ → destination (barre d'avancement).
   int? _tripMeters;
+
+  /// « Fin de course » affichée : la pilule devient « Paiement ».
+  bool _paymentReady = false;
+  bool _paymentOpen = false;
+
+  /// Messages du chauffeur reçus hors de la discussion.
+  int _unread = 0;
+  bool _chatOpen = false;
+
+  /// Hauteur du panneau du bas (marge de la carte).
+  double _panelHeight = 380;
 
   bool _leaving = false;
   bool _cancelling = false;
@@ -121,12 +145,18 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
     final initial = widget.initialRide;
     if (initial != null) {
       _apply(initial);
+      // Reprise d'une course déjà terminée : « Paiement » tout de suite.
+      if (_status == RideStatus.completed) _paymentReady = true;
       WidgetsBinding.instance.addPostFrameCallback((_) => _react());
     }
     _rideSub = DriverService.instance.streamRide(widget.rideId).listen(
           _onRide,
           onError: _onRideError,
         );
+    _messagesSub =
+        MessagingService.instance.incomingMessages(widget.rideId).listen((_) {
+      if (mounted && !_chatOpen) setState(() => _unread++);
+    }, onError: (_) {});
     // Rafraîchit l'estimation affichée (minutes restantes).
     _ticker = Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted) setState(() {});
@@ -136,7 +166,10 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
   @override
   void dispose() {
     _rideSub?.cancel();
+    _messagesSub?.cancel();
     _ticker?.cancel();
+    _paymentTimer?.cancel();
+    _rideUpdates.dispose();
     super.dispose();
   }
 
@@ -146,6 +179,7 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
 
   void _apply(Map<String, dynamic> data) {
     _ride = data;
+    _rideUpdates.value = data;
     _status = data['status']?.toString() ?? _status;
     final pos = driverPositionOf(data);
     if (pos != null) _driverPos = pos;
@@ -169,13 +203,22 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
     _react();
   }
 
-  /// Navigation selon le statut, puis mise à jour de l'itinéraire.
+  /// Réaction au statut, puis mise à jour de l'itinéraire. La fin de course
+  /// ne quitte pas l'écran : « Fin de course », puis bouton « Paiement ».
+  /// Annulation du chauffeur avant la prise en charge : la course repasse en
+  /// `searching` et l'accueil réaffiche les propositions.
   void _react() {
     if (!mounted || _leaving) return;
     switch (_status) {
-      case RideStatus.completed:
-        _openCompleted();
+      case RideStatus.searching:
+        _leave(RideTrackingResult.searching);
         return;
+      case RideStatus.completed:
+        if (!_paymentReady && _paymentTimer == null) {
+          _paymentTimer = Timer(_endOfRidePause, () {
+            if (mounted) setState(() => _paymentReady = true);
+          });
+        }
       case RideStatus.cancelled:
       case RideStatus.expired:
         _close(RideTrackingResult.cancelled);
@@ -187,12 +230,10 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
   void _onRideError(Object e) {
     if (!mounted || _leaving) return;
     if (e is ApiException && (e.statusCode == 403 || e.statusCode == 404)) {
-      _leaving = true;
-      _rideSub?.cancel();
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
         content: Text('Cette course n\'est plus disponible.'),
       ));
-      Navigator.of(context).pop(RideTrackingResult.cancelled);
+      _leave(RideTrackingResult.cancelled);
       return;
     }
     // Erreur passagère (réseau) : le flux réessaie tout seul, on le dit une fois.
@@ -209,7 +250,7 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
 
   /// Tronçon à afficher selon le statut :
   /// en route → chauffeur ➜ point de départ ; en course → chauffeur ➜
-  /// destination ; sinon départ ➜ destination.
+  /// destination ; terminée → aucun ; sinon départ ➜ destination.
   (LatLng, LatLng)? get _leg {
     // Course planifiée lointaine : on montre simplement le trajet prévu.
     if (_awaitingSchedule) return (widget.pickup, widget.destination);
@@ -217,6 +258,9 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
       case RideStatus.accepted:
         final d = _driverPos;
         return d == null ? null : (d, widget.pickup);
+      case RideStatus.driverArrived:
+      case RideStatus.completed:
+        return null;
       case RideStatus.inProgress:
         return (_driverPos ?? widget.pickup, widget.destination);
       default:
@@ -234,7 +278,17 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
   Future<void> _refreshRoute() async {
     final leg = _leg;
     if (leg == null) {
-      _fitCamera();
+      // En route sans position du chauffeur : on attend sa position.
+      if (_status == RideStatus.accepted) {
+        _fitCamera();
+        return;
+      }
+      // Chauffeur arrivé / course terminée : plus de tracé.
+      if (_routeKey != _status) {
+        _routeKey = _status;
+        setState(() => _route = const []);
+        _fitCamera();
+      }
       return;
     }
     final (from, to) = leg;
@@ -247,7 +301,8 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
               _routeFrom!.longitude,
             ) >
             300;
-    final stale = DateTime.now().difference(_routeAt) > const Duration(seconds: 45);
+    final stale =
+        DateTime.now().difference(_routeAt) > const Duration(seconds: 45);
     if (key == _routeKey && !(moved && stale)) return;
     if (_routing) return;
 
@@ -263,11 +318,7 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
         _route = info.points;
         _routeSeconds = info.duration.inSeconds;
         _routeMeters = info.distanceMeters;
-        if (key == RideStatus.accepted) {
-          _initialEtaSeconds ??= info.duration.inSeconds;
-        } else if (key == RideStatus.inProgress) {
-          _tripMeters ??= info.distanceMeters;
-        }
+        if (key == RideStatus.inProgress) _tripMeters ??= info.distanceMeters;
       });
     } catch (_) {
       if (!mounted) return;
@@ -285,10 +336,15 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
   Future<void> _fitCamera() async {
     if (!_map.isCompleted) return;
     final c = await _map.future;
+    final done = _status == RideStatus.completed;
     final pts = <LatLng>[
       if (_driverPos != null) _driverPos!,
-      if (_status != RideStatus.inProgress) widget.pickup,
-      if (_status != RideStatus.accepted || _driverPos == null) widget.destination,
+      if (!done && _status != RideStatus.inProgress) widget.pickup,
+      if (done ||
+          _status == RideStatus.inProgress ||
+          _awaitingSchedule ||
+          _driverPos == null)
+        widget.destination,
       ..._route,
     ];
     if (pts.isEmpty) return;
@@ -310,7 +366,7 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
           southwest: LatLng(minLat, minLng),
           northeast: LatLng(maxLat, maxLng),
         ),
-        70,
+        60,
       ));
     } catch (_) {}
   }
@@ -319,13 +375,18 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
   // Valeurs affichées
   // ---------------------------------------------------------------------------
 
-  int get _price =>
-      (asNum(_ride['finalPrice']) ??
-              asNum(_ride['agreedPrice']) ??
-              _offer?.price ??
-              asNum(_ride['price']) ??
-              0)
-          .round();
+  int get _price => (asNum(_ride['finalPrice']) ??
+          asNum(_ride['agreedPrice']) ??
+          _offer?.price ??
+          asNum(_ride['price']) ??
+          0)
+      .round();
+
+  /// Monnaie de la course (null : monnaie de l'utilisateur).
+  String? get _currency => _ride['currency']?.toString();
+
+  bool get _beforePickup =>
+      _status == RideStatus.accepted || _status == RideStatus.driverArrived;
 
   /// Part du tronçon restant, estimée à vol d'oiseau depuis le dernier calcul
   /// d'itinéraire (évite de solliciter l'API à chaque position).
@@ -337,8 +398,8 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
     final total = Geolocator.distanceBetween(
         start.latitude, start.longitude, t.latitude, t.longitude);
     if (total < 30) return 1;
-    final left =
-        Geolocator.distanceBetween(d.latitude, d.longitude, t.latitude, t.longitude);
+    final left = Geolocator.distanceBetween(
+        d.latitude, d.longitude, t.latitude, t.longitude);
     return (left / total).clamp(0.0, 1.0);
   }
 
@@ -346,6 +407,7 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
   int get _etaMinutes {
     switch (_status) {
       case RideStatus.driverArrived:
+      case RideStatus.completed:
         return 0;
       case RideStatus.accepted:
         final d = _driverPos;
@@ -367,10 +429,15 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
           final ratio = _driverPos == null ? 1.0 : _remainingRatio;
           return math.max(1, (_routeSeconds! * ratio / 60).ceil());
         }
-        final seconds = asNum(_ride['durationSeconds'])?.toInt();
-        if (seconds != null && seconds > 0) return (seconds / 60).ceil();
-        return _parseMinutes(widget.durationText) ?? 0;
+        return _tripTotalMinutes ?? 0;
     }
+  }
+
+  /// Durée totale prévue du trajet départ → destination.
+  int? get _tripTotalMinutes {
+    final seconds = asNum(_ride['durationSeconds'])?.toInt();
+    if (seconds != null && seconds > 0) return (seconds / 60).ceil();
+    return _parseMinutes(_durationText);
   }
 
   int? _parseMinutes(String text) {
@@ -381,25 +448,33 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
         (int.tryParse(m?.group(1) ?? '0') ?? 0);
   }
 
-  double get _progress {
+  /// Avancement du TRAJET (0 avant la prise en charge).
+  double get _tripProgress {
     switch (_status) {
-      case RideStatus.accepted:
-        final initial = _initialEtaSeconds;
-        if (initial == null || initial == 0 || _routeSeconds == null) {
-          final announced = (_offer?.arrivalMinutes ?? 5).clamp(1, 600);
-          return (1 - _etaMinutes / announced).clamp(0.05, 1.0);
-        }
-        final left = _routeSeconds! * _remainingRatio;
-        return (1 - left / initial).clamp(0.05, 1.0);
-      case RideStatus.driverArrived:
-        return 1;
       case RideStatus.inProgress:
         final total = _tripMeters;
-        if (total == null || total == 0 || _routeMeters == null) return 0.05;
+        if (total == null || total == 0 || _routeMeters == null) return 0.03;
         final left = _routeMeters! * _remainingRatio;
-        return (1 - left / total).clamp(0.05, 1.0);
-      default:
+        return (1 - left / total).clamp(0.03, 1.0);
+      case RideStatus.completed:
         return 1;
+      default:
+        return 0;
+    }
+  }
+
+  /// Minutes de la carte ITINÉRAIRE : durée du trajet avant la prise en
+  /// charge, temps restant pendant la course.
+  String get _tripMinutesText {
+    if (_awaitingSchedule) return formatHour(_scheduledAt!);
+    switch (_status) {
+      case RideStatus.inProgress:
+        return '$_etaMinutes min';
+      case RideStatus.completed:
+        return '00 min';
+      default:
+        final m = _tripTotalMinutes;
+        return m == null ? '—' : '$m min';
     }
   }
 
@@ -425,27 +500,48 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
         at.isAfter(DateTime.now().add(const Duration(minutes: 20)));
   }
 
-  String get _bannerText {
+  /// Bandeau noir du haut, avant la prise en charge seulement.
+  String? get _bannerText {
     if (_awaitingSchedule) {
       return 'Chauffeur confirmé · ${scheduledBadgeLabel(_scheduledAt!)}';
     }
     switch (_status) {
+      case RideStatus.accepted:
+        return 'Votre chauffeur arrive dans $_etaMinutes min.';
       case RideStatus.driverArrived:
         return 'Votre chauffeur est arrivé';
-      case RideStatus.inProgress:
-        return 'Course en cours · arrivée dans $_etaMinutes min';
       default:
-        return 'Chauffeur en route · arrive dans $_etaMinutes min';
+        return null;
     }
   }
 
-  String get _chipText {
+  /// Ligne sous le prix.
+  String get _arrivalLine {
+    if (_awaitingSchedule) return scheduledBadgeLabel(_scheduledAt!);
+    switch (_status) {
+      case RideStatus.accepted:
+        return 'Arrivée : $_etaMinutes min';
+      case RideStatus.driverArrived:
+        return 'Arrivée : 0 min';
+      case RideStatus.inProgress:
+        return 'Course démarrée';
+      case RideStatus.completed:
+        return 'Fin de course';
+      default:
+        return '';
+    }
+  }
+
+  /// Pilule noire d'état.
+  String get _pillText {
     if (_awaitingSchedule) return 'Course planifiée';
     switch (_status) {
       case RideStatus.driverArrived:
         return 'Chauffeur arrivé';
       case RideStatus.inProgress:
         return 'Course démarrée';
+      case RideStatus.completed:
+        return _paymentReady ? 'Paiement' : 'Fin de course';
       default:
         return 'Chauffeur en route';
     }
@@ -455,31 +551,71 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
   // Navigation
   // ---------------------------------------------------------------------------
 
-  Future<void> _openCompleted() async {
+  String get _driverName =>
+      _offer?.name ?? _ride['driverName']?.toString() ?? 'Votre chauffeur';
+  String? get _driverPhoto =>
+      _offer?.photoUrl ?? _ride['driverPhotoUrl']?.toString();
+  String? get _driverPhone => _ride['driverPhone']?.toString();
+
+  Future<void> _openChat() async {
+    setState(() {
+      _chatOpen = true;
+      _unread = 0;
+    });
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => RideChatPage(
+        rideId: widget.rideId,
+        otherName: _driverName,
+        otherPhotoUrl: _driverPhoto,
+        otherUserId: _ride['driverUserId']?.toString(),
+        otherPhone: _driverPhone,
+      ),
+    ));
+    if (!mounted) return;
+    setState(() {
+      _chatOpen = false;
+      _unread = 0;
+    });
+  }
+
+  /// Fin de course (maquette 88) par-dessus la carte ; « Accueil » ferme le
+  /// suivi.
+  Future<void> _openPayment() async {
+    if (_paymentOpen || _leaving) return;
+    _paymentOpen = true;
+    final home = await showRideCompletedSheet(
+      context,
+      rideId: widget.rideId,
+      amount: (asNum(_ride['amountDue']) ?? _price).round(),
+      currency: _currency,
+      from: widget.from,
+      to: widget.to,
+      distanceText: _distanceText,
+      durationText: _durationText,
+      initialRide: _ride,
+      rideUpdates: _rideUpdates,
+    );
+    _paymentOpen = false;
+    if (!mounted) return;
+    if (home == true) _leave(RideTrackingResult.finished);
+  }
+
+  /// Ferme le suivi (et ce qui est ouvert par-dessus : discussion, dialogue).
+  void _leave(RideTrackingResult result) {
     if (_leaving) return;
     _leaving = true;
     _rideSub?.cancel();
+    _messagesSub?.cancel();
     final navigator = Navigator.of(context);
-    await navigator.pushReplacement(
-      MaterialPageRoute(
-        builder: (_) => RideCompletedPage(
-          rideId: widget.rideId,
-          amount: (asNum(_ride['amountDue']) ?? _price).round(),
-          from: widget.from,
-          to: widget.to,
-          distanceText: _distanceText,
-          durationText: _durationText,
-          initialRide: _ride,
-        ),
-      ),
-      result: RideTrackingResult.finished,
-    );
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) {
+      navigator.popUntil((r) => r == route);
+    }
+    navigator.pop(result);
   }
 
   void _close(RideTrackingResult result) {
     if (_leaving) return;
-    _leaving = true;
-    _rideSub?.cancel();
     if (result == RideTrackingResult.cancelled) {
       final by = _ride['cancelledBy']?.toString();
       final message = _status == RideStatus.expired
@@ -489,9 +625,10 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
               : by == 'admin'
                   ? 'La course a été annulée par le support Moovi.'
                   : 'Votre course a été annulée.';
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
     }
-    Navigator.of(context).pop(result);
+    _leave(result);
   }
 
   /// Course planifiée : revenir à l'accueil sans annuler, ou annuler.
@@ -499,38 +636,84 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
     final choice = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Course planifiée'),
+        backgroundColor: Colors.white,
+        title: const Text('Course planifiée', style: MooviText.heading),
         content: Text(
           'Votre chauffeur est confirmé pour le ${formatScheduleLong(_scheduledAt!)}. '
           'Vous pouvez revenir à l\'accueil : la course reste prévue.',
+          style: MooviText.body,
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, 'cancel'),
-            child: const Text('Annuler la course', style: TextStyle(color: Colors.red)),
+            child: const Text('Annuler la course',
+                style: TextStyle(color: MooviColors2.danger)),
           ),
           TextButton(
             onPressed: () => Navigator.pop(ctx, 'home'),
-            child: const Text('Accueil'),
+            child: const Text('Accueil',
+                style: TextStyle(color: MooviColors2.action)),
           ),
         ],
       ),
     );
     if (!mounted || choice == null) return;
     if (choice == 'home') {
-      _leaving = true;
-      _rideSub?.cancel();
-      Navigator.of(context).pop(RideTrackingResult.kept);
+      _leave(RideTrackingResult.kept);
       return;
     }
     await _cancel();
   }
 
+  /// Retour après la fin de course : payer d'abord, ou revenir à l'accueil.
+  Future<void> _onBackCompleted() async {
+    if (_ride['isPaid'] == true) {
+      _leave(RideTrackingResult.finished);
+      return;
+    }
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        title: const Text('Paiement non confirmé', style: MooviText.heading),
+        content: const Text(
+          'Réglez votre chauffeur depuis « Paiement ». '
+          'Revenir quand même à l\'accueil ?',
+          style: MooviText.body,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'home'),
+            child: const Text('Accueil',
+                style: TextStyle(color: MooviColors2.textGrey)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'pay'),
+            child: const Text('Paiement',
+                style: TextStyle(
+                    color: MooviColors2.action, fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || choice == null) return;
+    if (choice == 'home') {
+      _leave(RideTrackingResult.finished);
+    } else {
+      _openPayment();
+    }
+  }
+
   Future<void> _onBack() async {
     if (_leaving || _cancelling) return;
+    if (_status == RideStatus.completed) {
+      await _onBackCompleted();
+      return;
+    }
     if (_status == RideStatus.inProgress) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('La course est en cours : elle ne peut plus être annulée.'),
+        content:
+            Text('La course est en cours : elle ne peut plus être annulée.'),
       ));
       return;
     }
@@ -541,16 +724,21 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Annuler la course ?'),
-        content: const Text('Votre chauffeur sera prévenu de l\'annulation.'),
+        backgroundColor: Colors.white,
+        title: const Text('Annuler la course ?', style: MooviText.heading),
+        content: const Text('Votre chauffeur sera prévenu de l\'annulation.',
+            style: MooviText.body),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Non'),
+            child: const Text('Non',
+                style: TextStyle(color: MooviColors2.textGrey)),
           ),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Oui, annuler'),
+            child: const Text('Oui, annuler',
+                style: TextStyle(
+                    color: MooviColors2.danger, fontWeight: FontWeight.w700)),
           ),
         ],
       ),
@@ -584,10 +772,15 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
   // UI
   // ---------------------------------------------------------------------------
 
+  VehicleKind get _kind =>
+      vehicleKindForRideType(_ride['rideType']?.toString() ?? widget.rideType);
+
   Set<Marker> _markers() {
-    final kind = vehicleKindForRideType(_ride['rideType']?.toString() ?? widget.rideType);
+    final kind = _kind;
+    final inTrip =
+        _status == RideStatus.inProgress || _status == RideStatus.completed;
     return {
-      if (_status != RideStatus.inProgress)
+      if (!inTrip)
         Marker(
           markerId: const MarkerId('pickup'),
           position: widget.pickup,
@@ -595,7 +788,7 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
           anchor: const Offset(0.5, 0.5),
           infoWindow: const InfoWindow(title: 'Votre position'),
         ),
-      if (_status != RideStatus.accepted)
+      if (_status == RideStatus.inProgress || _awaitingSchedule)
         Marker(
           markerId: const MarkerId('destination'),
           position: widget.destination,
@@ -607,19 +800,21 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
         Marker(
           markerId: const MarkerId('driver'),
           position: _driverPos!,
-          icon: VehicleMarkerIcons.forKind(kind),
+          icon: VehicleMarkerIcons.driverForKind(kind),
           anchor: const Offset(0.5, 0.5),
           flat: true,
-          rotation: kind == VehicleKind.voiture ? _driverHeading : 0,
+          rotation: _driverHeading,
           zIndexInt: 2,
-          infoWindow: InfoWindow(title: _offer?.name ?? 'Votre chauffeur'),
+          infoWindow: InfoWindow(title: _driverName),
         ),
     };
   }
 
   @override
   Widget build(BuildContext context) {
-    final top = MediaQuery.of(context).padding.top;
+    final media = MediaQuery.of(context);
+    final top = media.padding.top;
+    final banner = _bannerText;
 
     return PopScope(
       canPop: false,
@@ -627,17 +822,20 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
         if (!didPop && !_leaving) _onBack();
       },
       child: Scaffold(
-        backgroundColor: const Color(0xFF242120),
+        backgroundColor: Colors.white,
         body: Stack(
           children: [
             Positioned.fill(
               child: GoogleMap(
-                padding: EdgeInsets.only(top: top + 50, bottom: 300),
+                padding: EdgeInsets.only(
+                  top: top + (banner == null ? 16 : 64),
+                  bottom: _panelHeight,
+                ),
                 initialCameraPosition: CameraPosition(
                   target: _driverPos ?? widget.pickup,
                   zoom: 15,
                 ),
-                style: kMooviDarkMapStyle,
+                style: kMooviLightMapStyle,
                 onMapCreated: (c) {
                   if (!_map.isCompleted) _map.complete(c);
                   _fitCamera();
@@ -648,8 +846,8 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
                     Polyline(
                       polylineId: const PolylineId('track'),
                       points: _route,
-                      color: RideColors.orange,
-                      width: 5,
+                      color: MooviColors2.action,
+                      width: 4,
                       startCap: Cap.roundCap,
                       endCap: Cap.roundCap,
                       jointType: JointType.round,
@@ -662,83 +860,48 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
                 compassEnabled: false,
                 rotateGesturesEnabled: false,
                 tiltGesturesEnabled: false,
+                buildingsEnabled: false,
               ),
             ),
-            Positioned(
-              top: top + 2,
-              left: 0,
-              right: 0,
-              child: const IgnorePointer(
-                child: Text(
-                  'MOOVI',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 1.5,
-                  ),
-                ),
+            if (banner != null)
+              Positioned(
+                top: top + 14,
+                left: 24,
+                right: 24,
+                child: Center(child: _Banner(text: banner)),
               ),
-            ),
-            Positioned(
-              top: top + 22,
-              left: 16,
-              right: 16,
-              child: Row(
-                children: [
-                  Material(
-                    color: RideColors.orange,
-                    shape: const CircleBorder(),
-                    elevation: 4,
-                    child: InkWell(
-                      customBorder: const CircleBorder(),
-                      onTap: _onBack,
-                      child: SizedBox(
-                        width: 36,
-                        height: 36,
-                        child: _cancelling
-                            ? const Padding(
-                                padding: EdgeInsets.all(9),
-                                child: CircularProgressIndicator(
-                                    strokeWidth: 2, color: Colors.white),
-                              )
-                            : const Icon(Icons.arrow_back_rounded,
-                                color: Colors.white, size: 22),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Center(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                        decoration: BoxDecoration(
-                          color: RideColors.bannerBg,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          _bannerText,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: RideColors.bannerText,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 46),
-                ],
-              ),
-            ),
             Positioned(
               left: 0,
               right: 0,
               bottom: 0,
-              child: _buildPanel(context),
+              child: MeasureSize(
+                onChange: (size) {
+                  if (mounted && (size.height - _panelHeight).abs() > 1) {
+                    setState(() => _panelHeight = size.height);
+                  }
+                },
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                      child: RoundBackButton(
+                        onTap: _onBack,
+                        loading: _cancelling,
+                        tooltip: _status == RideStatus.completed
+                            ? 'Accueil'
+                            : 'Annuler la course',
+                      ),
+                    ),
+                    ConstrainedBox(
+                      constraints:
+                          BoxConstraints(maxHeight: media.size.height * 0.7),
+                      child: _buildPanel(context),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ],
         ),
@@ -746,74 +909,104 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
     );
   }
 
+  /// « Appeler » / « Message » (badge des messages non lus).
+  Widget _contactRow({bool compact = false}) {
+    return Row(
+      children: [
+        Expanded(
+          child: _ContactButton(
+            icon: Icons.call_outlined,
+            label: 'Appeler',
+            compact: compact,
+            onTap: () => ContactService.call(context, _driverPhone),
+          ),
+        ),
+        SizedBox(width: compact ? 12 : 14),
+        Expanded(
+          child: _ContactButton(
+            icon: Icons.chat_outlined,
+            label: 'Message',
+            badge: _unread,
+            compact: compact,
+            onTap: _openChat,
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildPanel(BuildContext context) {
     final bottom = MediaQuery.of(context).padding.bottom;
     final offer = _offer;
-    final name = offer?.name ?? _ride['driverName']?.toString() ?? 'Votre chauffeur';
     final car = offer?.car ?? _ride['driverCar']?.toString() ?? 'Véhicule';
     final plate = offer?.plate ?? _ride['driverPlate']?.toString() ?? '';
-    final photo = offer?.photoUrl ?? _ride['driverPhotoUrl']?.toString();
-    final level = offer?.level ?? DriverLevel.or;
-    final rating = offer?.rating ?? asNum(_ride['driverRating'])?.toDouble() ?? 0;
-    final phone = _ride['driverPhone']?.toString();
-    final eta = _etaMinutes;
+    final level = offer?.level ??
+        DriverLevel.fromString(_ride['driverLevel']?.toString());
+    final rating =
+        offer?.rating ?? asNum(_ride['driverRating'])?.toDouble() ?? 0;
+    final vehicleText = plate.isEmpty ? car : '$car •\n$plate';
+    final payAction =
+        _status == RideStatus.completed && _paymentReady ? _openPayment : null;
 
     return Container(
-      padding: EdgeInsets.fromLTRB(20, 26, 20, 16 + bottom),
+      width: double.infinity,
       decoration: const BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
+        boxShadow: [
+          BoxShadow(
+              color: Color(0x1F000000), blurRadius: 20, offset: Offset(0, -4)),
+        ],
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          ItineraryCard(
-            from: widget.from,
-            to: widget.to,
-            minutesText: _awaitingSchedule
-                ? formatHour(_scheduledAt!)
-                : '${eta.toString().padLeft(2, '0')} min',
-            distanceText: _distanceText,
-            progress: _awaitingSchedule ? 0 : _progress,
-          ),
-          const SizedBox(height: 22),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              DriverPhoto(
-                photoUrl: photo,
-                badgeColor: level.color,
-                badgeIcon: level.icon,
-                size: 64,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 8),
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(20, 24, 20, 14 + bottom),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ItineraryCard(
+              from: widget.from,
+              to: widget.to,
+              minutesText: _tripMinutesText,
+              distanceText: _distanceText,
+              progress: _tripProgress,
+            ),
+            const SizedBox(height: 20),
+            Row(
+              children: [
+                DriverPhoto(
+                  photoUrl: _driverPhoto,
+                  badgeColor: level.color,
+                  badgeIcon: level.icon,
+                  badgeIconColor: level.iconColor,
+                  size: 62,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        name,
+                        _driverName,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w600,
-                          color: RideColors.brown,
+                          color: MooviColors2.brown,
                         ),
                       ),
                       Row(
                         children: [
-                          const Icon(Icons.star_rounded, size: 17, color: RideColors.star),
+                          const Icon(Icons.star_rounded,
+                              size: 17, color: kRideStarColor),
                           const SizedBox(width: 3),
                           Text(
                             rating > 0 ? rating.toStringAsFixed(1) : 'Nouveau',
                             style: const TextStyle(
                               fontSize: 14,
                               fontWeight: FontWeight.w700,
-                              color: RideColors.brown,
+                              color: MooviColors2.brown,
                             ),
                           ),
                           const SizedBox(width: 8),
@@ -821,8 +1014,11 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
                             child: Text(
                               level.label,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                  fontSize: 12.5, color: RideColors.brownLabel),
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color:
+                                    MooviColors2.brown.withValues(alpha: 0.75),
+                              ),
                             ),
                           ),
                         ],
@@ -830,100 +1026,198 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
                     ],
                   ),
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Column(
+                const SizedBox(width: 8),
+                Column(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    Text.rich(
-                      TextSpan(children: [
-                        TextSpan(
-                          text: formatFcfa(_price),
-                          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
-                        ),
-                        const TextSpan(
-                          text: ' FCFA',
-                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-                        ),
-                      ]),
-                      style: const TextStyle(color: RideColors.brown),
-                    ),
+                    MoneyText(
+                        amount: _price, currency: _currency, fontSize: 24),
                     Text(
-                      _awaitingSchedule
-                          ? scheduledBadgeLabel(_scheduledAt!)
-                          : _status == RideStatus.accepted
-                          ? 'Arrivée : $eta min'
-                          : _status == RideStatus.driverArrived
-                              ? 'Sur place'
-                              : 'Destination : $eta min',
+                      _arrivalLine,
                       style: const TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w600,
-                        color: RideColors.brownMid,
+                        color: MooviColors2.action,
                       ),
                     ),
                   ],
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              const Icon(Icons.directions_car_outlined, size: 18, color: RideColors.brown),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  plate.isEmpty ? car : '$car •\n$plate',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12.5, height: 1.25, color: RideColors.brown),
-                ),
-              ),
-              const SizedBox(width: 6),
-              if (phone != null && phone.isNotEmpty) ...[
-                Material(
-                  color: RideColors.cream,
-                  shape: const CircleBorder(),
-                  child: InkWell(
-                    customBorder: const CircleBorder(),
-                    onTap: () => ContactService.call(context, phone),
-                    child: const SizedBox(
-                      width: 40,
-                      height: 40,
-                      child: Icon(Icons.call_rounded, color: RideColors.brownMid, size: 20),
+              ],
+            ),
+            const SizedBox(height: 16),
+            if (_beforePickup) ...[
+              _contactRow(),
+              const SizedBox(height: 12),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Image.asset(vehicleTopAsset(_kind), height: 46),
+                  const SizedBox(width: 12),
+                  Flexible(
+                    child: Text(
+                      vehicleText,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        height: 1.2,
+                        fontWeight: FontWeight.w500,
+                        color: MooviColors2.brown,
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-              ],
-              Container(
-                height: 40,
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                decoration: BoxDecoration(
-                  color: RideColors.dark,
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.local_taxi_outlined, color: Colors.white, size: 20),
-                    const SizedBox(width: 8),
-                    Text(
-                      _chipText,
+                ],
+              ),
+            ] else ...[
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Image.asset(vehicleTopAsset(_kind), height: 88),
+                  const SizedBox(width: 16),
+                  Flexible(
+                    child: Text(
+                      vehicleText,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
+                        fontSize: 26,
+                        height: 1.15,
+                        fontWeight: FontWeight.w500,
+                        color: MooviColors2.brown,
                       ),
                     ),
-                  ],
+                  ),
+                ],
+              ),
+              // La discussion reste ouverte pendant la course (in_progress) :
+              // Appeler / Message restent accessibles, en version compacte.
+              if (_status == RideStatus.inProgress) ...[
+                const SizedBox(height: 14),
+                _contactRow(compact: true),
+              ],
+            ],
+            const SizedBox(height: 14),
+            Center(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 250),
+                child: StatusPill(
+                  key: ValueKey(_pillText),
+                  label: _pillText,
+                  icon: payAction != null
+                      ? Icons.payments_outlined
+                      : Icons.airport_shuttle_outlined,
+                  onTap: payAction,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Bandeau noir du haut : « Votre chauffeur arrive dans 6 min. ».
+class _Banner extends StatelessWidget {
+  const _Banner({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      decoration: BoxDecoration(
+        color: MooviColors2.pill,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        text,
+        maxLines: 2,
+        textAlign: TextAlign.center,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 13.5,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+}
+
+/// Grand bouton gris « Appeler » / « Message » (maquettes 98 à 100) ;
+/// [compact] : version réduite affichée pendant la course.
+class _ContactButton extends StatelessWidget {
+  const _ContactButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.badge = 0,
+    this.compact = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final int badge;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: const Color(0xFFF0F0F0),
+      borderRadius: BorderRadius.circular(MooviShape.radiusLarge),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(MooviShape.radiusLarge),
+        child: SizedBox(
+          height: compact ? 46 : 56,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Icon(icon, color: MooviColors2.ink, size: compact ? 20 : 23),
+                  if (badge > 0)
+                    Positioned(
+                      top: -6,
+                      right: -8,
+                      child: Container(
+                        constraints:
+                            const BoxConstraints(minWidth: 17, minHeight: 17),
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        decoration: BoxDecoration(
+                          color: MooviColors2.action,
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(color: Colors.white, width: 1.5),
+                        ),
+                        alignment: Alignment.center,
+                        child: Text(
+                          badge > 9 ? '9+' : '$badge',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              SizedBox(width: compact ? 8 : 10),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: compact ? 15 : 17,
+                  fontWeight: FontWeight.w500,
+                  color: MooviColors2.ink,
                 ),
               ),
             ],
           ),
-        ],
+        ),
       ),
     );
   }

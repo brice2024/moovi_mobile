@@ -2,14 +2,19 @@ import 'package:dotted_line/dotted_line.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import '../../services/api_client.dart';
-import '../../services/saved_places_service.dart';
+import '../../theme/moovi_tokens.dart';
 import '../place_search_controller.dart';
 import '../places_service.dart';
-import 'ride_style.dart';
 
-/// Carte de recherche (maquette 10) : départ / destination reliés par un
-/// pointillé, bouton « choisir sur la carte », lieux enregistrés, récents.
+const double _kFieldHeight = 46;
+const double _kFieldGap = 16;
+
+/// Carte de recherche (maquette 78) : champs « De » et « Destination » reliés
+/// par un pointillé, épingle « choisir sur la carte » sur la destination,
+/// destinations récentes (horloge, titre orange, adresse grise).
+///
+/// Le départ peut aussi être choisi sur la carte : appui long sur le champ
+/// « De » → « Choisir sur la carte » dans le menu contextuel.
 class RideSearchPanel extends StatefulWidget {
   const RideSearchPanel({
     super.key,
@@ -18,6 +23,7 @@ class RideSearchPanel extends StatefulWidget {
     required this.onKnownPlaceTap,
     required this.onPickOnMap,
     required this.onClear,
+    this.onUseMyLocation,
   });
 
   final PlaceSearchController search;
@@ -26,32 +32,23 @@ class RideSearchPanel extends StatefulWidget {
   final ValueChanged<SearchField> onPickOnMap;
   final ValueChanged<SearchField> onClear;
 
+  /// Remet « Ma position » comme départ (menu contextuel du champ « De »).
+  final VoidCallback? onUseMyLocation;
+
   @override
   State<RideSearchPanel> createState() => _RideSearchPanelState();
 }
 
 class _RideSearchPanelState extends State<RideSearchPanel> {
-  static const _fieldHeight = 44.0;
-  static const _fieldGap = 18.0;
-  static const _limitMessage =
-      'Vous avez atteint 20 lieux enregistrés : supprimez-en un (appui long) pour en ajouter.';
-
-  bool _savedExpanded = false;
-  bool _busy = false;
   List<KnownPlace> _recents = const [];
 
-  ValueNotifier<List<KnownPlace>> get _savedNotifier =>
-      SavedPlacesService.instance.saved;
-  List<KnownPlace> get _saved => _savedNotifier.value;
+  PlaceSearchController get _search => widget.search;
 
   @override
   void initState() {
     super.initState();
-    _savedNotifier.addListener(_onSavedChanged);
-    // Une requête chacun à l'ouverture de la recherche (pas d'interrogation
-    // périodique) : lieux enregistrés et destinations récentes.
-    SavedPlacesService.instance.refreshSaved().then((_) {}, onError: (_) {});
-    SavedPlacesService.instance.recentDestinations().then(
+    // Une seule requête à l'ouverture de la recherche.
+    PlacesService().recentDestinations().then(
       (v) {
         if (mounted) setState(() => _recents = v);
       },
@@ -59,150 +56,25 @@ class _RideSearchPanelState extends State<RideSearchPanel> {
     );
   }
 
-  void _onSavedChanged() {
-    if (mounted) setState(() {});
-  }
-
-  @override
-  void dispose() {
-    _savedNotifier.removeListener(_onSavedChanged);
-    super.dispose();
-  }
-
-  PlaceSearchController get _search => widget.search;
-
-  KnownPlace? get _savedMatchForDestination {
-    final dest = _search.destination;
-    if (dest == null) return null;
-    for (final p in _saved) {
-      if (p.isNear(dest)) return p;
-    }
-    return null;
-  }
-
-  Future<void> _toggleSaveDestination() async {
-    final dest = _search.destination;
-    final messenger = ScaffoldMessenger.of(context);
-    if (dest == null) {
-      messenger.showSnackBar(const SnackBar(
-        content: Text('Choisissez d\'abord une destination à enregistrer.'),
-      ));
-      return;
-    }
-    if (_busy) return;
-    final existing = _savedMatchForDestination;
-    if (existing == null && _saved.length >= SavedPlacesService.maxSavedPlaces) {
-      messenger.showSnackBar(const SnackBar(content: Text(_limitMessage)));
-      return;
-    }
-    try {
-      if (existing?.id != null) {
-        setState(() => _busy = true);
-        await SavedPlacesService.instance.deletePlace(existing!.id!);
-        messenger.showSnackBar(const SnackBar(
-          content: Text('Lieu retiré de vos lieux enregistrés.'),
-        ));
-        return;
-      }
-      final address = _search.destinationText.text.trim();
-      final label = await _askLabel(shortAddress(address));
-      if (label == null || label.trim().isEmpty || !mounted) return;
-      setState(() => _busy = true);
-      await SavedPlacesService.instance.savePlace(
-        label: label.trim(),
-        address: address.isEmpty ? label.trim() : address,
-        position: dest,
-      );
-      if (!mounted) return;
-      setState(() => _savedExpanded = true);
-      messenger.showSnackBar(const SnackBar(content: Text('Lieu enregistré.')));
-    } catch (e) {
-      messenger.showSnackBar(SnackBar(
-        content: Text(
-          e is ApiException && e.code == 'SAVED_PLACES_LIMIT'
-              ? _limitMessage
-              : 'Impossible de mettre à jour vos lieux : ${errorMessage(e)}',
-        ),
-      ));
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<String?> _askLabel(String initial) {
-    // Pas de dispose immédiat : le champ vit encore pendant l'animation de
-    // fermeture du dialogue.
-    final ctrl = TextEditingController(text: initial);
-    return showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Enregistrer ce lieu'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          maxLength: 60,
-          cursorColor: RideColors.orange,
-          style: const TextStyle(color: RideColors.brown, fontSize: 16),
-          // Style local lisible sur le fond blanc du dialogue (le thème global
-          // met des titres de champ blancs sur fond orange).
-          decoration: InputDecoration(
-            labelText: 'Nom (ex. Maison, Travail)',
-            filled: true,
-            fillColor: RideColors.creamLight,
-            labelStyle: const TextStyle(color: RideColors.brownLabel),
-            floatingLabelStyle: const TextStyle(
-              color: RideColors.orange,
-              fontWeight: FontWeight.w600,
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(color: RideColors.cream),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(color: RideColors.orange, width: 2),
-            ),
-          ),
-          onSubmitted: (v) =>
-              Navigator.pop(ctx, v.trim().isEmpty ? initial : v.trim()),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Annuler'),
-          ),
-          TextButton(
-            onPressed: () {
-              final v = ctrl.text.trim();
-              Navigator.pop(ctx, v.isEmpty ? initial : v);
-            },
-            child: const Text('Enregistrer'),
-          ),
-        ],
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     return Material(
       color: Colors.white,
-      elevation: 10,
-      shadowColor: Colors.black.withValues(alpha: 0.4),
-      borderRadius: BorderRadius.circular(28),
+      elevation: 8,
+      shadowColor: Colors.black.withValues(alpha: 0.25),
+      borderRadius: BorderRadius.circular(MooviShape.radiusLarge),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 22, 20, 16),
+        padding: const EdgeInsets.fromLTRB(16, 22, 18, 12),
         child: ListenableBuilder(
           listenable: _search,
           builder: (_, __) => Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _buildFields(),
-              const SizedBox(height: 14),
-              const Divider(height: 1, thickness: 1.5, color: RideColors.orange),
-              _buildSavedHeader(),
-              const Divider(height: 1, thickness: 1.5, color: RideColors.orange),
+              RouteFieldsLayout(
+                origin: _field(SearchField.origin, 'De'),
+                destination: _field(SearchField.destination, 'Destination'),
+              ),
               Flexible(child: _buildBody()),
             ],
           ),
@@ -211,197 +83,78 @@ class _RideSearchPanelState extends State<RideSearchPanel> {
     );
   }
 
-  Widget _buildFields() {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          width: 18,
-          height: _fieldHeight * 2 + _fieldGap,
-          child: Column(
-            children: [
-              SizedBox(
-                height: _fieldHeight,
-                child: Center(
-                  child: Container(
-                    width: 16,
-                    height: 16,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(color: RideColors.orange, width: 2),
-                    ),
-                    child: Center(
-                      child: Container(
-                        width: 9,
-                        height: 9,
-                        decoration: const BoxDecoration(
-                          color: Colors.black,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              const Expanded(
-                child: DottedLine(
-                  direction: Axis.vertical,
-                  lineThickness: 1.5,
-                  dashLength: 3,
-                  dashGapLength: 3,
-                  dashColor: Colors.grey,
-                ),
-              ),
-              const SizedBox(
-                height: _fieldHeight,
-                child: Center(
-                  child: Icon(Icons.location_on, size: 20, color: RideColors.brown),
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            children: [
-              _field(SearchField.origin, 'Point de départ'),
-              const SizedBox(height: _fieldGap),
-              _field(SearchField.destination, 'Où allez-vous ?'),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
   Widget _field(SearchField field, String hint) {
     final text = _search.textFor(field);
     final isDestination = field == SearchField.destination;
 
-    return Container(
-      height: _fieldHeight,
-      decoration: BoxDecoration(
-        color: RideColors.orange,
-        borderRadius: BorderRadius.circular(12),
-        boxShadow: [
-          BoxShadow(
-            color: RideColors.orange.withValues(alpha: 0.35),
-            blurRadius: 8,
-            offset: const Offset(0, 3),
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: TextField(
-              controller: text,
-              focusNode: _search.focusFor(field),
-              onChanged: (t) => _search.onQueryChanged(field, t),
-              textInputAction: TextInputAction.search,
-              cursorColor: Colors.white,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 14,
-                fontWeight: FontWeight.w500,
-              ),
-              decoration: InputDecoration(
-                hintText: hint,
-                hintStyle: TextStyle(
-                  color: Colors.white.withValues(alpha: 0.9),
-                  fontSize: 14,
+    return SoftField(
+      trailing: [
+        ValueListenableBuilder<TextEditingValue>(
+          valueListenable: text,
+          builder: (_, value, __) => value.text.isEmpty
+              ? const SizedBox.shrink()
+              : GestureDetector(
+                  onTap: () => widget.onClear(field),
+                  behavior: HitTestBehavior.opaque,
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 8),
+                    child: Icon(Icons.close_rounded,
+                        color: Colors.white, size: 18),
+                  ),
                 ),
-                isDense: true,
-                border: InputBorder.none,
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-              ),
-            ),
-          ),
-          ValueListenableBuilder<TextEditingValue>(
-            valueListenable: text,
-            builder: (_, value, __) => value.text.isEmpty
-                ? const SizedBox.shrink()
-                : GestureDetector(
-                    onTap: () => widget.onClear(field),
-                    behavior: HitTestBehavior.opaque,
-                    child: const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 6),
-                      child: Icon(Icons.close_rounded, color: Colors.white, size: 18),
+        ),
+        if (isDestination)
+          PickOnMapButton(
+              onTap: () => widget.onPickOnMap(SearchField.destination)),
+      ],
+      child: TextField(
+        controller: text,
+        focusNode: _search.focusFor(field),
+        onChanged: (t) => _search.onQueryChanged(field, t),
+        textInputAction: TextInputAction.search,
+        cursorColor: Colors.white,
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 14.5,
+          fontWeight: FontWeight.w500,
+        ),
+        // Appui long sur « De » : choisir le départ sur la carte.
+        contextMenuBuilder: isDestination
+            ? null
+            : (ctx, state) => AdaptiveTextSelectionToolbar.buttonItems(
+                  anchors: state.contextMenuAnchors,
+                  buttonItems: [
+                    ...state.contextMenuButtonItems,
+                    ContextMenuButtonItem(
+                      label: 'Choisir sur la carte',
+                      onPressed: () {
+                        state.hideToolbar();
+                        widget.onPickOnMap(SearchField.origin);
+                      },
                     ),
-                  ),
+                    if (widget.onUseMyLocation != null)
+                      ContextMenuButtonItem(
+                        label: 'Ma position',
+                        onPressed: () {
+                          state.hideToolbar();
+                          widget.onUseMyLocation!();
+                        },
+                      ),
+                  ],
+                ),
+        decoration: InputDecoration(
+          hintText: hint,
+          hintStyle: TextStyle(
+            color: Colors.white.withValues(alpha: 0.95),
+            fontSize: 14.5,
           ),
-          Padding(
-            padding: const EdgeInsets.all(4),
-            child: Tooltip(
-              message: 'Choisir sur la carte',
-              child: InkWell(
-                onTap: () => widget.onPickOnMap(field),
-                borderRadius: BorderRadius.circular(10),
-                child: Container(
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(
-                    color: isDestination
-                        ? const Color(0xFFF07A00)
-                        : Colors.white.withValues(alpha: 0.18),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: Colors.white.withValues(alpha: 0.25)),
-                  ),
-                  child: Icon(
-                    isDestination ? Icons.location_on : Icons.location_on_outlined,
-                    color: Colors.white,
-                    size: 20,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSavedHeader() {
-    final saved = _savedMatchForDestination != null;
-    final hasDestination = _search.destination != null;
-    return InkWell(
-      onTap: () => setState(() => _savedExpanded = !_savedExpanded),
-      child: SizedBox(
-        height: 46,
-        child: Row(
-          children: [
-            const Icon(Icons.bookmark_border_rounded, color: RideColors.orange, size: 26),
-            const SizedBox(width: 10),
-            const Expanded(
-              child: Text(
-                'Lieux enregistrés',
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w500,
-                  color: Colors.black,
-                ),
-              ),
-            ),
-            if (hasDestination)
-              IconButton(
-                visualDensity: VisualDensity.compact,
-                tooltip: saved
-                    ? 'Retirer des lieux enregistrés'
-                    : 'Enregistrer la destination',
-                onPressed: _busy ? null : _toggleSaveDestination,
-                icon: Icon(
-                  saved ? Icons.star_rounded : Icons.star_border_rounded,
-                  color: RideColors.orange,
-                ),
-              ),
-            AnimatedRotation(
-              turns: _savedExpanded ? 0.5 : 0,
-              duration: const Duration(milliseconds: 180),
-              child: const Icon(Icons.keyboard_arrow_down_rounded, size: 28),
-            ),
-          ],
+          isDense: true,
+          filled: false,
+          border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
         ),
       ),
     );
@@ -410,18 +163,18 @@ class _RideSearchPanelState extends State<RideSearchPanel> {
   Widget _buildBody() {
     if (_search.error != null) {
       return Padding(
-        padding: const EdgeInsets.all(12),
-        child: Text(_search.error!, style: const TextStyle(color: Colors.red)),
+        padding: const EdgeInsets.fromLTRB(4, 14, 4, 4),
+        child: Text(_search.error!,
+            style: const TextStyle(color: MooviColors2.danger, fontSize: 13)),
       );
     }
 
     final suggestions = _search.suggestions;
     if (suggestions.isNotEmpty) {
-      return ListView.separated(
+      return ListView.builder(
         shrinkWrap: true,
-        padding: const EdgeInsets.only(top: 6),
+        padding: const EdgeInsets.only(top: 12),
         itemCount: suggestions.length,
-        separatorBuilder: (_, __) => const SizedBox(height: 2),
         itemBuilder: (_, i) {
           final s = suggestions[i];
           return _PlaceRow(
@@ -441,38 +194,22 @@ class _RideSearchPanelState extends State<RideSearchPanel> {
           child: SizedBox(
             height: 20,
             width: 20,
-            child: CircularProgressIndicator(strokeWidth: 2, color: RideColors.orange),
+            child: CircularProgressIndicator(
+                strokeWidth: 2, color: MooviColors2.soft),
           ),
         ),
       );
     }
 
+    if (_recents.isEmpty) return const SizedBox(height: 6);
+
     return ListView(
       shrinkWrap: true,
-      padding: const EdgeInsets.only(top: 6),
+      padding: const EdgeInsets.only(top: 12),
       children: [
-        if (_savedExpanded) ...[
-          if (_saved.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 10),
-              child: Text(
-                'Aucun lieu enregistré. Choisissez une destination puis touchez l\'étoile.',
-                style: TextStyle(fontSize: 12.5, color: Colors.grey),
-              ),
-            ),
-          for (final p in _saved)
-            _PlaceRow(
-              icon: Icons.bookmark_rounded,
-              title: p.label,
-              subtitle: p.address == p.label ? '' : p.address,
-              onTap: () => widget.onKnownPlaceTap(p),
-              onLongPress: p.id == null ? null : () => _confirmDelete(p),
-            ),
-          const Divider(height: 16),
-        ],
         for (final p in _recents)
           _PlaceRow(
-            icon: Icons.access_time_rounded,
+            icon: Icons.schedule_rounded,
             title: p.label,
             subtitle: p.address == p.label ? '' : p.address,
             onTap: () => widget.onKnownPlaceTap(p),
@@ -480,34 +217,198 @@ class _RideSearchPanelState extends State<RideSearchPanel> {
       ],
     );
   }
+}
 
-  Future<void> _confirmDelete(KnownPlace p) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Supprimer ce lieu ?'),
-        content: Text(p.label),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Annuler'),
+/// Carte « De / Destination » en lecture seule, en haut des écrans d'offre
+/// et de propositions (maquettes 79 et 80). [onTap] : modifier le trajet ;
+/// [onPickDestination] : épingle, choisir la destination sur la carte.
+class RideRouteCard extends StatelessWidget {
+  const RideRouteCard({
+    super.key,
+    required this.from,
+    required this.to,
+    this.onTap,
+    this.onPickDestination,
+  });
+
+  final String from;
+  final String to;
+  final VoidCallback? onTap;
+  final VoidCallback? onPickDestination;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white,
+      elevation: 6,
+      shadowColor: Colors.black.withValues(alpha: 0.2),
+      borderRadius: BorderRadius.circular(MooviShape.radiusLarge),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(MooviShape.radiusLarge),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 18, 16),
+          child: RouteFieldsLayout(
+            origin: SoftField(child: _text(from, 'De')),
+            destination: SoftField(
+              trailing: [
+                if (onPickDestination != null)
+                  PickOnMapButton(onTap: onPickDestination!),
+              ],
+              child: _text(to, 'Destination'),
+            ),
           ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Supprimer'),
+        ),
+      ),
+    );
+  }
+
+  Widget _text(String value, String hint) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Text(
+          value.isEmpty ? hint : value,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 14.5,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+      );
+}
+
+/// Deux champs empilés reliés à gauche par un point noir cerclé d'orange, un
+/// pointillé et une épingle (maquettes 78 à 80).
+class RouteFieldsLayout extends StatelessWidget {
+  const RouteFieldsLayout({
+    super.key,
+    required this.origin,
+    required this.destination,
+  });
+
+  final Widget origin;
+  final Widget destination;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 20,
+          height: _kFieldHeight * 2 + _kFieldGap,
+          child: Column(
+            children: [
+              SizedBox(
+                height: _kFieldHeight,
+                child: Center(
+                  child: Container(
+                    width: 16,
+                    height: 16,
+                    decoration: BoxDecoration(
+                      color: MooviColors2.ink,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: MooviColors2.soft, width: 3),
+                    ),
+                  ),
+                ),
+              ),
+              const Expanded(
+                child: DottedLine(
+                  direction: Axis.vertical,
+                  lineThickness: 1.4,
+                  dashLength: 3,
+                  dashGapLength: 3,
+                  dashColor: Color(0xFFBDBDBD),
+                ),
+              ),
+              const SizedBox(
+                height: _kFieldHeight,
+                child: Center(
+                  child: Icon(Icons.location_on_rounded,
+                      size: 22, color: MooviColors2.action),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            children: [
+              origin,
+              const SizedBox(height: _kFieldGap),
+              destination,
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Champ orange doux (#ED7849) aux coins arrondis, texte blanc.
+class SoftField extends StatelessWidget {
+  const SoftField({super.key, required this.child, this.trailing = const []});
+
+  final Widget child;
+  final List<Widget> trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: _kFieldHeight,
+      decoration: BoxDecoration(
+        color: MooviColors2.soft,
+        borderRadius: BorderRadius.circular(MooviShape.radiusSmall),
+        boxShadow: [
+          BoxShadow(
+            color: MooviColors2.soft.withValues(alpha: 0.3),
+            blurRadius: 8,
+            offset: const Offset(0, 3),
           ),
         ],
       ),
+      child: Row(
+        children: [
+          Expanded(child: Align(alignment: Alignment.centerLeft, child: child)),
+          ...trailing,
+        ],
+      ),
     );
-    if (ok != true || p.id == null) return;
-    try {
-      await SavedPlacesService.instance.deletePlace(p.id!);
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text('Suppression impossible : ${errorMessage(e)}'),
-      ));
-    }
+  }
+}
+
+/// Carré « choisir sur la carte » à droite du champ Destination.
+class PickOnMapButton extends StatelessWidget {
+  const PickOnMapButton({super.key, required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(5),
+      child: Tooltip(
+        message: 'Choisir sur la carte',
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(9),
+          child: Ink(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: Color.lerp(MooviColors2.soft, MooviColors2.brown, 0.12),
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.3)),
+            ),
+            child: const Icon(Icons.location_on_rounded,
+                color: Colors.white, size: 20),
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -517,26 +418,23 @@ class _PlaceRow extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.onTap,
-    this.onLongPress,
   });
 
   final IconData icon;
   final String title;
   final String subtitle;
   final VoidCallback onTap;
-  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
     return InkWell(
       onTap: onTap,
-      onLongPress: onLongPress,
       borderRadius: BorderRadius.circular(10),
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 7),
+        padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
         child: Row(
           children: [
-            Icon(icon, size: 24, color: Colors.black87),
+            Icon(icon, size: 26, color: MooviColors2.ink),
             const SizedBox(width: 14),
             Expanded(
               child: Column(
@@ -548,7 +446,7 @@ class _PlaceRow extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       fontSize: 15,
-                      color: RideColors.orange,
+                      color: MooviColors2.soft,
                       fontWeight: FontWeight.w500,
                     ),
                   ),
@@ -557,7 +455,8 @@ class _PlaceRow extends StatelessWidget {
                       subtitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 13.5, color: Colors.grey),
+                      style: const TextStyle(
+                          fontSize: 13.5, color: MooviColors2.textGrey),
                     ),
                 ],
               ),

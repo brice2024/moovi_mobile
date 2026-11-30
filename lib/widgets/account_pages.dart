@@ -1,11 +1,14 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:moovi/widgets/moovi_scaffold.dart';
 
 import '../driversScreens/driver_docs_verification_page.dart';
+import '../driversScreens/wallet/mobile_money_sheet.dart' show MobileMoneyRow;
 import '../services/api_client.dart';
 import '../services/contact_service.dart';
 import '../services/driver_service.dart';
+import '../services/session.dart';
+import '../theme/moovi_countries.dart';
+import '../theme/moovi_tokens.dart';
 import '../userScreens/settings/language_page.dart';
 import '../userScreens/settings/notifications_settings_page.dart';
 import '../userScreens/settings/security_page.dart';
@@ -13,11 +16,32 @@ import '../userScreens/settings/settings_widgets.dart';
 import 'notifications_page.dart';
 
 /// Paramètres généraux (notifications, sécurité, langue) — accès depuis le
-/// profil chauffeur. Les pages détaillées sont dans `userScreens/settings`.
-class SettingsPage extends StatelessWidget {
-  const SettingsPage({super.key});
+/// profil chauffeur. Pour un chauffeur d'un pays Mobile Money : numéro
+/// Mobile Money enregistré pour les recharges. Les pages détaillées sont
+/// dans `userScreens/settings`.
+class SettingsPage extends StatefulWidget {
+  const SettingsPage({super.key, this.duringActiveRide = false});
 
-  void _push(BuildContext context, Widget page) =>
+  /// Ouverte pendant une course chauffeur : la page Sécurité n'autorise pas
+  /// la déconnexion.
+  final bool duringActiveRide;
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  Future<Map<String, dynamic>?>? _driver;
+
+  @override
+  void initState() {
+    super.initState();
+    if (AppSession.instance.currentUser?.isDriver ?? false) {
+      _driver = DriverService.instance.getMyDriver();
+    }
+  }
+
+  void _push(Widget page) =>
       Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
 
   @override
@@ -25,28 +49,55 @@ class SettingsPage extends StatelessWidget {
     return SettingsScaffold(
       title: 'Paramètres',
       children: [
+        if (_driver != null)
+          FutureBuilder<Map<String, dynamic>?>(
+            future: _driver,
+            builder: (context, snap) {
+              final d = snap.data;
+              if (d == null) return const SizedBox.shrink();
+              final user = AppSession.instance.currentUser;
+              final countryCode = d['country']?.toString() ??
+                  countryForPhone(user?.phoneNumber)?.iso3;
+              final enabled = d['mobileMoneyEnabled'] is bool
+                  ? d['mobileMoneyEnabled'] as bool
+                  : countryForCode(countryCode)?.mobileMoney ?? true;
+              if (!enabled) return const SizedBox.shrink();
+              final mm = d['mobileMoney'] is Map ? d['mobileMoney'] as Map : const {};
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 16),
+                child: MobileMoneyRow(
+                  phoneNumber: mm['phoneNumber']?.toString(),
+                  operatorCode: mm['operatorCode']?.toString(),
+                  countryCode: countryCode,
+                  onSaved: () => setState(
+                      () => _driver = DriverService.instance.getMyDriver()),
+                ),
+              );
+            },
+          ),
         SettingsCard(
           children: [
             SettingsTile(
               icon: Icons.notifications_none_rounded,
               title: 'Notifications',
-              onTap: () => _push(context, const NotificationsSettingsPage()),
+              onTap: () => _push(const NotificationsSettingsPage()),
             ),
             SettingsTile(
               icon: Icons.inbox_rounded,
               title: 'Mes notifications',
-              onTap: () => _push(context, const NotificationsPage()),
+              onTap: () => _push(const NotificationsPage()),
             ),
             SettingsTile(
               icon: Icons.shield_rounded,
               title: 'Sécurité',
-              onTap: () => _push(context, const SecurityPage()),
+              onTap: () => _push(
+                  SecurityPage(duringActiveRide: widget.duringActiveRide)),
             ),
             SettingsTile(
               icon: Icons.language_rounded,
               title: 'Langue',
               trailingText: 'Français',
-              onTap: () => _push(context, const LanguagePage()),
+              onTap: () => _push(const LanguagePage()),
             ),
           ],
         ),
@@ -76,8 +127,8 @@ class _SupportPageState extends State<SupportPage> {
     ),
     (
       'Comment payer ma course ?',
-      "En espèces au chauffeur, ou par Airtel Money / Moov Money depuis "
-          "l'application à la fin de la course."
+      "En espèces au chauffeur, ou par Mobile Money depuis l'application "
+          "à la fin de la course, selon les moyens disponibles dans votre pays."
     ),
     (
       'Comment devenir chauffeur ?',
@@ -88,8 +139,9 @@ class _SupportPageState extends State<SupportPage> {
     ),
     (
       'Pourquoi je ne peux pas me mettre en ligne ?',
-      'Votre dossier doit être validé et votre portefeuille ne doit pas être '
-          'bloqué (solde insuffisant pour la commission).'
+      'Votre dossier doit être validé et votre wallet doit avoir un solde '
+          'positif : la commission Moovi (part du prix final) y est '
+          'prélevée à la fin de chaque course. À 0 ou moins, rechargez-le.'
     ),
   ];
 
@@ -103,11 +155,7 @@ class _SupportPageState extends State<SupportPage> {
           future: _support,
           builder: (context, snap) {
             if (snap.connectionState != ConnectionState.done) {
-              return const Padding(
-                padding: EdgeInsets.all(24),
-                child: Center(
-                    child: CircularProgressIndicator(color: Colors.white)),
-              );
+              return const SettingsLoader();
             }
             final d = snap.data ?? const <String, dynamic>{};
             final phone = d['phone']?.toString();
@@ -151,7 +199,7 @@ class _SupportPageState extends State<SupportPage> {
             style: TextStyle(
               fontSize: 17,
               fontWeight: FontWeight.w700,
-              color: Colors.white,
+              color: MooviColors2.ink,
             ),
           ),
         ),
@@ -159,6 +207,8 @@ class _SupportPageState extends State<SupportPage> {
           decoration: BoxDecoration(
             color: Colors.white,
             borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: MooviColors2.border),
+            boxShadow: MooviShape.softShadow,
           ),
           clipBehavior: Clip.antiAlias,
           child: Theme(
@@ -167,7 +217,7 @@ class _SupportPageState extends State<SupportPage> {
               children: [
                 for (final (q, a) in _faq)
                   ExpansionTile(
-                    iconColor: MooviGradient.end,
+                    iconColor: MooviColors2.action,
                     collapsedIconColor: kMooviInk,
                     title: Text(
                       q,
@@ -213,9 +263,9 @@ class _VehicleInfoPageState extends State<VehicleInfoPage> {
       DriverService.instance.getMyDriver();
 
   static const _status = {
-    'approved': ('Validé', Color(0xFF1FA45B)),
+    'approved': ('Validé', MooviColors2.success),
     'pending': ('En attente de validation', Color(0xFFE07B00)),
-    'rejected': ('Refusé', Color(0xFFC62828)),
+    'rejected': ('Refusé', MooviColors2.danger),
   };
 
   @override
@@ -227,31 +277,21 @@ class _VehicleInfoPageState extends State<VehicleInfoPage> {
           future: _driver,
           builder: (context, snap) {
             if (snap.connectionState != ConnectionState.done) {
-              return const Padding(
-                padding: EdgeInsets.all(32),
-                child: Center(
-                    child: CircularProgressIndicator(color: Colors.white)),
-              );
+              return const SettingsLoader();
             }
             if (snap.hasError) {
-              return Column(
-                children: [
-                  Text(errorMessage(snap.error!),
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.white)),
-                  TextButton(
-                    onPressed: () => setState(
-                        () => _driver = DriverService.instance.getMyDriver()),
-                    style: TextButton.styleFrom(foregroundColor: Colors.white),
-                    child: const Text('Réessayer'),
-                  ),
-                ],
+              return SettingsMessage(
+                icon: Icons.cloud_off_rounded,
+                text: errorMessage(snap.error!),
+                onRetry: () => setState(
+                    () => _driver = DriverService.instance.getMyDriver()),
               );
             }
             final d = snap.data;
             if (d == null) {
-              return const Text('Profil chauffeur introuvable.',
-                  style: TextStyle(color: Colors.white));
+              return const SettingsMessage(
+                  icon: Icons.directions_car_outlined,
+                  text: 'Profil chauffeur introuvable.');
             }
             final v = d['vehicle'] is Map
                 ? Map<String, dynamic>.from(d['vehicle'] as Map)
@@ -322,14 +362,14 @@ class _VehicleInfoPageState extends State<VehicleInfoPage> {
                   ],
                 ),
                 const SizedBox(height: 16),
-                Text(
+                const Text(
                   "Pour changer de véhicule, contactez l'assistance : le "
                   'nouveau véhicule doit être validé avant de reprendre des '
                   'courses.',
                   style: TextStyle(
                     fontSize: 13,
                     height: 1.4,
-                    color: Colors.white.withValues(alpha: 0.85),
+                    color: MooviColors2.textGrey,
                   ),
                 ),
               ],

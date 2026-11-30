@@ -1,7 +1,11 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-
+/// Couleurs de l'ANCIEN design, conservées pour les écrans pas encore migrés
+/// (et le splash, déjà conforme, qui utilise [primary]).
+///
+/// Pour tout nouveau code, utiliser [MooviColors2], [MooviText] et
+/// [MooviShape] de `lib/theme/moovi_tokens.dart`.
 class AppColors {
   static const Color primary = Color(0xFFFF6B00);
   static const Color primaryDark = Color(0xFF8C4A00);

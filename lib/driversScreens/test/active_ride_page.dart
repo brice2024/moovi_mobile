@@ -1,12 +1,20 @@
 import 'dart:async';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import '../../services/contact_service.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+
 import '../../functions.dart';
 import '../../services/api_client.dart';
+import '../../services/contact_service.dart';
 import '../../services/driver_service.dart';
 import '../../services/itinéraire/directions_service.dart';
+import '../../theme/moovi_countries.dart';
+import '../../theme/moovi_tokens.dart';
+import '../../widgets/ride_chat_page.dart';
+import '../wallet/moovi_format.dart';
+import 'driver_profile_page.dart';
 import 'driver_theme.dart';
 import 'ride_offer.dart';
 
@@ -17,6 +25,10 @@ enum ActiveRideStep {
   completed, // Course terminée
 }
 
+/// Course en cours côté chauffeur (maquette 105) : carte, temps / distance
+/// jusqu'au prochain point, feuille du passager et bouton d'étape
+/// « Je suis arrivé » → « Client récupéré » → « Terminer la course » →
+/// encaissement.
 class ActiveRidePage extends StatefulWidget {
   final RideOffer offer;
   final int? agreedPrice;
@@ -41,11 +53,26 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
   bool _busy = false;
   int? _amountDue;
   StreamSubscription? _rideSub;
+  Timer? _positionTimer;
+  String? _mapStyle;
+  final _alwaysOnline = ValueNotifier<bool>(true);
 
-  int get finalPrice => widget.agreedPrice ?? widget.offer.price;
+  /// Course enrichie des données du suivi (client, monnaie, commission).
+  late RideOffer _ride = widget.offer;
+  double? _commissionRate;
+  num? _platformCommission;
+
+  /// Position du chauffeur (dernière connue) pour le temps / la distance.
+  LatLng? _me;
+
+  int get finalPrice => widget.agreedPrice ?? _ride.price;
 
   /// Montant réellement à encaisser (après une éventuelle réduction financée par Moovi).
   int get amountToCollect => _amountDue ?? finalPrice;
+
+  double get _rate => _commissionRate ?? kMooviCommissionRate;
+
+  num get _commission => _platformCommission ?? (finalPrice * _rate).round();
 
   static ActiveRideStep _stepFor(String? status) {
     switch (status) {
@@ -60,20 +87,22 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
     }
   }
 
-  // Coordonnées par défaut au Gabon (Libreville) si non fournies
-  LatLng get _pickup =>
-      widget.offer.departureLocation ?? const LatLng(0.4162, 9.4673);
-  LatLng get _dropoff =>
-      widget.offer.destinationLocation ?? const LatLng(0.4250, 9.4500);
+  LatLng get _pickup => _ride.departureLocation ?? defaultMapCenter();
+  LatLng get _dropoff => _ride.destinationLocation ?? _pickup;
 
   @override
   void initState() {
     super.initState();
     _currentStep = _stepFor(widget.initialStatus);
+    loadLightMapStyle().then((s) {
+      if (mounted) setState(() => _mapStyle = s);
+    });
     // Position transmise au passager pendant toute la course.
     DriverService.instance.startLocationHeartbeat();
     _listenToRide();
     _loadRoute();
+    _loadCommissionRate();
+    _trackPosition();
   }
 
   List<LatLng>? _route;
@@ -82,24 +111,63 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
   Future<void> _loadRoute() async {
     try {
       final info = await DirectionsService().getRoute(_pickup, _dropoff);
-      if (mounted && info.points.isNotEmpty) setState(() => _route = info.points);
+      if (mounted && info.points.isNotEmpty) {
+        setState(() => _route = info.points);
+      }
     } catch (_) {}
+  }
+
+  /// Taux de commission de l'API (wallet) si la course ne le précise pas.
+  Future<void> _loadCommissionRate() async {
+    try {
+      final wallet = await DriverService.instance.getWallet(perPage: 1);
+      final rate = asNum(wallet['commissionRate'])?.toDouble();
+      if (mounted && rate != null && rate > 0 && _commissionRate == null) {
+        setState(() => _commissionRate = rate);
+      }
+    } catch (_) {}
+  }
+
+  /// Dernière position connue (le flux de position du service chauffeur la
+  /// tient à jour) : temps et distance jusqu'au prochain point.
+  void _trackPosition() {
+    Future<void> read() async {
+      try {
+        final pos = await Geolocator.getLastKnownPosition();
+        if (pos != null && mounted) {
+          setState(() => _me = LatLng(pos.latitude, pos.longitude));
+        }
+      } catch (_) {}
+    }
+
+    read();
+    _positionTimer = Timer.periodic(const Duration(seconds: 10), (_) => read());
   }
 
   @override
   void dispose() {
     _rideSub?.cancel();
+    _positionTimer?.cancel();
+    _alwaysOnline.dispose();
     super.dispose();
   }
 
   String? _clientPhone;
 
   void _listenToRide() {
-    _rideSub = DriverService.instance.streamRide(widget.offer.id).listen((data) {
+    _rideSub =
+        DriverService.instance.streamRide(widget.offer.id).listen((data) {
       if (!mounted) return;
       final status = data['status']?.toString();
       setState(() {
+        _ride = RideOffer.fromApi(data).copyClientFrom(_ride);
         _amountDue = asNum(data['amountDue'])?.toInt();
+        final rate = asNum(data['commissionRate'])?.toDouble();
+        if (rate != null && rate > 0) _commissionRate = rate;
+        final commission = asNum(data['platformCommission']);
+        if (commission != null && commission > 0) {
+          _platformCommission = commission;
+        }
         if (data['isPaid'] == true) _isPaid = true;
         // Le téléphone du passager n'est transmis qu'au chauffeur attribué.
         _clientPhone = data['clientPhone']?.toString() ?? _clientPhone;
@@ -111,17 +179,78 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
       });
 
       if (status == 'cancelled' && _currentStep != ActiveRideStep.completed) {
-        _rideSub?.cancel();
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('La course a été annulée par le passager.')),
-        );
-        Navigator.maybePop(context);
+        _leave('La course a été annulée par le passager.');
+        return;
+      }
+      // Course remise en recherche / attribuée à un autre chauffeur.
+      final driverId = data['driverId']?.toString();
+      final mine = DriverService.instance.cachedDriver?['id']?.toString();
+      if (status == 'searching' ||
+          (driverId != null && mine != null && driverId != mine)) {
+        _leave("Cette course n'est plus attribuée à votre compte.");
       }
     }, onError: (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Suivi de la course interrompu : ${errorMessage(e)}')));
+      showDriverSnack(
+          context, 'Suivi de la course interrompu : ${errorMessage(e)}',
+          error: true);
     });
+  }
+
+  bool _left = false;
+
+  /// Quitte la course (retour à l'accueil chauffeur) une seule fois, en
+  /// fermant d'abord ce qui est ouvert par-dessus (discussion, profil,
+  /// dialogue, feuille d'encaissement) pour ne rien laisser orphelin.
+  void _leave(String message) {
+    if (_left || !mounted) return;
+    _left = true;
+    _rideSub?.cancel();
+    showDriverSnack(context, message);
+    final navigator = Navigator.of(context);
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) {
+      navigator.popUntil((r) => r == route);
+    }
+    // `pop` (et non `maybePop`) : le PopScope bloque le retour en course.
+    navigator.pop();
+  }
+
+  /// Annulation par le chauffeur avant la prise en charge : la course
+  /// repasse en recherche pour les autres chauffeurs.
+  Future<void> _cancelByDriver() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Annuler la course ?'),
+        content: const Text(
+            "Le passager sera remis en recherche d'un autre chauffeur."),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Non')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Annuler la course',
+                style: TextStyle(color: MooviColors2.danger)),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted || _busy) return;
+    setState(() => _busy = true);
+    try {
+      _rideSub?.cancel();
+      await DriverService.instance.cancelRide(widget.offer.id);
+      if (!mounted) return;
+      _busy = false;
+      _leave('Course annulée : le passager recherche un autre chauffeur.');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      _listenToRide();
+      showDriverSnack(context, errorMessage(e), error: true);
+    }
   }
 
   Future<void> _setStatus(String status, ActiveRideStep next) async {
@@ -148,17 +277,11 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
         return;
       }
       // RIDE_NOT_DUE : course programmée, trop tôt pour arriver / démarrer.
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(errorMessage(e)),
-          backgroundColor: e.code == 'RIDE_NOT_DUE' ? null : Colors.red,
-        ),
-      );
+      showDriverSnack(context, errorMessage(e),
+          error: e.code != 'RIDE_NOT_DUE');
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(errorMessage(e)), backgroundColor: Colors.red),
-      );
+      showDriverSnack(context, errorMessage(e), error: true);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -168,19 +291,16 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
     switch (_currentStep) {
       case ActiveRideStep.goingToClient:
         await _setStatus('driver_arrived', ActiveRideStep.arrivedAtClient);
-        break;
-
       case ActiveRideStep.arrivedAtClient:
         await _setStatus('in_progress', ActiveRideStep.inProgress);
-        break;
-
       case ActiveRideStep.inProgress:
         await _setStatus('completed', ActiveRideStep.completed);
-        break;
-
       case ActiveRideStep.completed:
-        Navigator.pop(context);
-        break;
+        if (_isPaid) {
+          Navigator.pop(context);
+        } else {
+          _promptPayment();
+        }
     }
   }
 
@@ -189,18 +309,18 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
     setState(() => _busy = true);
     try {
       // L'API marque la course payée et prélève atomiquement la commission Moovi.
-      final result = await DriverService.instance.confirmCashPayment(widget.offer.id);
+      final result =
+          await DriverService.instance.confirmCashPayment(widget.offer.id);
       if (!mounted) return;
       setState(() => _isPaid = true);
       final wallet = result['wallet'];
       final blocked = wallet is Map && wallet['isWalletBlocked'] == true;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(blocked
-              ? 'Paiement confirmé. Solde insuffisant : rechargez votre portefeuille pour reprendre les courses.'
-              : 'Paiement espèces confirmé. La commission Moovi de ${(kMooviCommissionRate * 100).round()} % a été prélevée de votre portefeuille.'),
-          backgroundColor: blocked ? Colors.red : MooviColors.green,
-        ),
+      showDriverSnack(
+        context,
+        blocked
+            ? 'Paiement confirmé. Solde insuffisant : rechargez votre wallet pour reprendre les courses.'
+            : 'Paiement en espèces confirmé. Commission Moovi de ${formatRate(_rate)} prélevée sur votre wallet.',
+        error: blocked,
       );
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -208,313 +328,454 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
         setState(() => _isPaid = true);
         return;
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.message), backgroundColor: Colors.red),
-      );
+      showDriverSnack(context, e.message, error: true);
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(errorMessage(e)), backgroundColor: Colors.red),
-      );
+      showDriverSnack(context, errorMessage(e), error: true);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   void _promptPayment() {
+    final currency = _ride.currency;
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (_) => Container(
-        padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
+      builder: (sheetContext) => Container(
+        padding: EdgeInsets.fromLTRB(
+            20, 14, 20, 24 + MediaQuery.of(sheetContext).padding.bottom),
         decoration: const BoxDecoration(
           color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 44,
-              height: 5,
-              decoration: BoxDecoration(
-                color: Colors.grey.shade300,
-                borderRadius: BorderRadius.circular(10),
-              ),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Container(
+            width: 42,
+            height: 5,
+            decoration: BoxDecoration(
+              color: MooviColors2.border,
+              borderRadius: BorderRadius.circular(4),
             ),
-            const SizedBox(height: 18),
-            Container(
-              width: 60,
-              height: 60,
-              decoration: BoxDecoration(
-                color: MooviColors.green.withValues(alpha: 0.12),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(Icons.payments_rounded, color: MooviColors.green, size: 32),
+          ),
+          const SizedBox(height: 18),
+          Container(
+            width: 62,
+            height: 62,
+            decoration: const BoxDecoration(
+                color: MooviColors2.peach, shape: BoxShape.circle),
+            child: const Icon(Icons.payments_outlined,
+                color: MooviColors2.orange, size: 30),
+          ),
+          const SizedBox(height: 14),
+          const Text('Encaissement en espèces',
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 6),
+          const Text(
+            'Le passager vous remet le montant de la course en espèces.',
+            textAlign: TextAlign.center,
+            style: MooviText.muted,
+          ),
+          const SizedBox(height: 16),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: MooviColors2.chipGrey,
+              borderRadius: BorderRadius.circular(18),
             ),
-            const SizedBox(height: 16),
-            const Text(
-              'Règlement en Espèces (Cash)',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: MooviColors.dark),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Le passager doit vous remettre le montant de la course en espèces.',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-            ),
-            const SizedBox(height: 16),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.grey.shade50,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: Colors.grey.shade200),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'MONTANT À PERCEVOIR',
-                        style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: MooviColors.grey),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        '$amountToCollect FCFA',
-                        style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w900, color: MooviColors.orange),
-                      ),
-                    ],
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: MooviColors.orangeSoft,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      'Commission : ${(finalPrice * kMooviCommissionRate).round()} FCFA (${(kMooviCommissionRate * 100).round()} %)',
-                      style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: MooviColors.orange),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 20),
-            SizedBox(
-              width: double.infinity,
-              height: 50,
-              child: ElevatedButton(
-                onPressed: () {
-                  Navigator.pop(context);
-                  _confirmCash();
-                },
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: MooviColors.green,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                  elevation: 0,
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const MonoLabel('MONTANT À PERCEVOIR',
+                  size: 10.5, weight: FontWeight.w700, color: MooviColors2.ink),
+              const SizedBox(height: 4),
+              Text(formatMoney(amountToCollect, currency: currency),
+                  style: const TextStyle(
+                      fontSize: 28,
+                      fontWeight: FontWeight.w700,
+                      color: MooviColors2.orange)),
+              const SizedBox(height: 10),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                child: const Text('Confirmer l\'encaissement en Espèces', style: TextStyle(fontWeight: FontWeight.w800)),
+                child: MonoLabel(
+                  'Commission Moovi : ${formatMoney(_commission, currency: currency)} '
+                  '(${formatRate(_rate)})',
+                  size: 10,
+                  weight: FontWeight.w700,
+                  color: MooviColors2.brown,
+                ),
               ),
-            ),
-          ],
-        ),
+            ]),
+          ),
+          const SizedBox(height: 18),
+          OrangeButton(
+            label: 'Confirmer l\'encaissement',
+            icon: Icons.check_circle_outline_rounded,
+            onPressed: () {
+              Navigator.pop(sheetContext);
+              _confirmCash();
+            },
+          ),
+        ]),
       ),
     );
   }
 
-  String get _buttonLabel {
-    switch (_currentStep) {
-      case ActiveRideStep.goingToClient:
-        return 'Je suis arrivé au point de départ';
-      case ActiveRideStep.arrivedAtClient:
-        return 'Client à bord - Démarrer la course';
-      case ActiveRideStep.inProgress:
-        return 'Terminer la course';
-      case ActiveRideStep.completed:
-        return _isPaid ? 'Retour à l\'accueil' : 'Confirmer encaissement Espèces';
-    }
-  }
+  // ---------------------------------------------------------------------------
+  // UI
+  // ---------------------------------------------------------------------------
 
-  String get _statusBadgeLabel {
-    switch (_currentStep) {
-      case ActiveRideStep.goingToClient:
-        return 'EN ROUTE VERS LE CLIENT';
-      case ActiveRideStep.arrivedAtClient:
-        return 'ARRIVÉ AU POINT DE DÉPART';
-      case ActiveRideStep.inProgress:
-        return 'COURSE EN COURS';
-      case ActiveRideStep.completed:
-        return _isPaid ? 'COURSE TERMINÉE & RÉGLÉE' : 'COURSE TERMINÉE - ATTENTE PAIEMENT';
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      body: Stack(children: [
-        GoogleMap(
-          initialCameraPosition: CameraPosition(target: _pickup, zoom: 14),
-          zoomControlsEnabled: false,
-          myLocationButtonEnabled: true,
-          markers: {
-            Marker(
-              markerId: const MarkerId('pickup'),
-              position: _pickup,
-              infoWindow: InfoWindow(title: 'Départ', snippet: widget.offer.from),
-            ),
-            Marker(
-              markerId: const MarkerId('destination'),
-              position: _dropoff,
-              icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueOrange),
-              infoWindow: InfoWindow(title: 'Destination', snippet: widget.offer.to),
-            ),
-          },
-          polylines: {
-            Polyline(
-              polylineId: const PolylineId('route'),
-              points: _route ?? [_pickup, _dropoff],
-              color: MooviColors.orange,
-              width: 5,
-            ),
-          },
-        ),
-
-        // En-tête
-        SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-            child: Column(children: [
-              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                const OnlineChip(online: true),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: MooviColors.orange,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Text(
-                    _statusBadgeLabel,
-                    style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w800),
-                  ),
-                ),
-              ]),
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(14),
-                  boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: .1), blurRadius: 10)],
-                ),
-                child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  _top('${widget.offer.minutes} min', 'ESTIMATION'),
-                  Container(
-                    width: 1,
-                    height: 28,
-                    margin: const EdgeInsets.symmetric(horizontal: 16),
-                    color: MooviColors.border,
-                  ),
-                  _top('${widget.offer.km} km', 'DISTANCE'),
-                ]),
-              ),
-            ]),
+  (String, IconData) get _button => switch (_currentStep) {
+        ActiveRideStep.goingToClient => (
+            'Je suis arrivé',
+            Icons.where_to_vote_outlined
           ),
-        ),
-
-        // Carte d'actions en bas
-        Positioned(
-          left: 16,
-          right: 16,
-          bottom: 24,
-          child: SafeArea(
-            child: Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(20),
-                boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: .14), blurRadius: 16)],
-              ),
-              child: Column(mainAxisSize: MainAxisSize.min, children: [
-                Row(children: [
-                  const CircleAvatar(
-                    radius: 22,
-                    backgroundColor: MooviColors.bg,
-                    child: Icon(Icons.person, color: MooviColors.orange),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text(widget.offer.clientName ?? 'Passager Moovi', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
-                      Text(
-                        'Trajet : ${widget.offer.from.split(',').first} → ${widget.offer.to.split(',').first}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 11, color: MooviColors.grey),
-                      ),
-                    ]),
-                  ),
-                  Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                    Text(
-                      '$finalPrice FCFA',
-                      style: const TextStyle(fontSize: 18, color: MooviColors.orange, fontWeight: FontWeight.w900),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: _isPaid ? const Color(0xFFE8F5E9) : MooviColors.orangeSoft,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        _isPaid ? 'RÉGLÉ' : 'À PAYER',
-                        style: TextStyle(
-                          fontSize: 8,
-                          fontWeight: FontWeight.w800,
-                          color: _isPaid ? const Color(0xFF2E7D32) : MooviColors.orange,
-                        ),
-                      ),
-                    ),
-                  ]),
-                ]),
-                const SizedBox(height: 14),
-                _action(Icons.call, 'Appeler le passager',
-                    () => ContactService.call(context, _clientPhone ?? widget.offer.clientPhone)),
-                const SizedBox(height: 12),
-                OrangeButton(
-                  label: _buttonLabel,
-                  icon: _currentStep == ActiveRideStep.completed ? Icons.check_circle : Icons.arrow_forward,
-                  onPressed: _busy
-                      ? null
-                      : _currentStep == ActiveRideStep.completed && !_isPaid
-                          ? _promptPayment
-                          : _advanceStep,
-                ),
-              ]),
-            ),
+        ActiveRideStep.arrivedAtClient => (
+            'Client récupéré',
+            Icons.check_circle_outline_rounded
           ),
-        ),
-      ]),
+        ActiveRideStep.inProgress => (
+            'Terminer la course',
+            Icons.flag_outlined
+          ),
+        ActiveRideStep.completed => _isPaid
+            ? ('Retour aux courses', Icons.arrow_back_rounded)
+            : (
+                'Encaisser ${formatMoney(amountToCollect, currency: _ride.currency)}',
+                Icons.payments_outlined
+              ),
+      };
+
+  String get _stepLabel => switch (_currentStep) {
+        ActiveRideStep.goingToClient => 'EN ROUTE VERS LE CLIENT',
+        ActiveRideStep.arrivedAtClient => 'ARRIVÉ AU POINT DE DÉPART',
+        ActiveRideStep.inProgress => 'COURSE EN COURS',
+        ActiveRideStep.completed => _isPaid
+            ? 'COURSE TERMINÉE • RÉGLÉE'
+            : 'COURSE TERMINÉE • À ENCAISSER',
+      };
+
+  /// Temps et distance jusqu'au point de prise en charge (puis jusqu'à la
+  /// destination une fois le client à bord).
+  (String, String) get _eta {
+    final toDestination = _currentStep.index >= ActiveRideStep.inProgress.index;
+    final target = toDestination ? _dropoff : _pickup;
+    final me = _me;
+    if (_currentStep == ActiveRideStep.arrivedAtClient) {
+      return ('0 min', '0 km');
+    }
+    if (me != null) {
+      final km = ContactService.roadKm(
+          me.latitude, me.longitude, target.latitude, target.longitude);
+      final min = ContactService.etaMinutes(
+          me.latitude, me.longitude, target.latitude, target.longitude);
+      return ('$min min', '${km.toStringAsFixed(1)} km');
+    }
+    if (toDestination) return ('${_ride.minutes} min', '${_ride.km} km');
+    final pickupMin = _ride.rideMinutes - _ride.minutes;
+    return (
+      pickupMin > 0 ? '$pickupMin min' : '– min',
+      _ride.clientDistanceKm > 0 ? '${_ride.clientDistanceKm} km' : '– km'
     );
   }
 
-  Widget _top(String v, String l) => Column(children: [
-        Text(v, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800)),
-        Text(l, style: const TextStyle(fontSize: 8, color: MooviColors.grey, fontWeight: FontWeight.w600)),
-      ]);
+  void _openChat() {
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => RideChatPage(
+        rideId: widget.offer.id,
+        otherName: _ride.clientFirstName,
+        otherPhotoUrl: _ride.clientPhotoUrl,
+        otherUserId: _ride.clientUserId,
+        otherPhone: _clientPhone ?? _ride.clientPhone,
+      ),
+    ));
+  }
 
-  Widget _action(IconData i, String l, VoidCallback onTap) => OutlinedButton.icon(
-        onPressed: onTap,
-        icon: Icon(i, size: 16),
-        label: Text(l, style: const TextStyle(fontWeight: FontWeight.w600)),
-        style: OutlinedButton.styleFrom(
-          foregroundColor: MooviColors.dark,
-          side: const BorderSide(color: MooviColors.border),
-          minimumSize: const Size.fromHeight(42),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+  void _openProfile() => Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) =>
+            DriverProfilePage(online: _alwaysOnline, duringActiveRide: true),
+      ));
+
+  @override
+  Widget build(BuildContext context) {
+    final (etaTime, etaKm) = _eta;
+    final done = _currentStep == ActiveRideStep.completed;
+
+    return PopScope(
+      // La course en cours ne se quitte pas par erreur (retour Android).
+      canPop: done && _isPaid,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          showDriverSnack(context,
+              'Course en cours : terminez-la et encaissez le paiement avant de quitter.');
+        }
+      },
+      child: Scaffold(
+        backgroundColor: MooviColors2.chipGrey,
+        body: Stack(children: [
+          GoogleMap(
+            initialCameraPosition: CameraPosition(target: _pickup, zoom: 14),
+            style: _mapStyle,
+            zoomControlsEnabled: false,
+            myLocationEnabled: true,
+            myLocationButtonEnabled: false,
+            mapToolbarEnabled: false,
+            compassEnabled: false,
+            padding: EdgeInsets.only(
+                bottom: MediaQuery.of(context).size.height * 0.3),
+            markers: {
+              Marker(
+                markerId: const MarkerId('pickup'),
+                position: _pickup,
+                icon: BitmapDescriptor.defaultMarkerWithHue(
+                    BitmapDescriptor.hueOrange),
+                infoWindow: InfoWindow(title: 'Départ', snippet: _ride.from),
+              ),
+              if (_ride.destinationLocation != null)
+                Marker(
+                  markerId: const MarkerId('destination'),
+                  position: _dropoff,
+                  infoWindow:
+                      InfoWindow(title: 'Destination', snippet: _ride.to),
+                ),
+            },
+            polylines: {
+              if (_ride.destinationLocation != null)
+                Polyline(
+                  polylineId: const PolylineId('route'),
+                  points: _route ?? [_pickup, _dropoff],
+                  color: MooviColors2.orange,
+                  width: 6,
+                ),
+            },
+          ),
+
+          // En-tête : EN LIGNE, avatar, temps / distance.
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+              child: Column(children: [
+                Row(children: [
+                  const OnlineChip(online: true),
+                  const Spacer(),
+                  DriverAvatarButton(onTap: _openProfile),
+                ]),
+                const SizedBox(height: 12),
+                if (!done)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 20, vertical: 9),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(26),
+                      boxShadow: MooviShape.softShadow,
+                    ),
+                    child: IntrinsicHeight(
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        _top(etaTime, 'ARRIVÉE',
+                            valueColor: const Color(0xFFB2600A)),
+                        const VerticalDivider(
+                            width: 28,
+                            thickness: 1,
+                            color: MooviColors2.border),
+                        _top(etaKm, 'DISTANCE'),
+                      ]),
+                    ),
+                  ),
+              ]),
+            ),
+          ),
+
+          // Feuille du passager.
+          DraggableScrollableSheet(
+            initialChildSize: 0.38,
+            minChildSize: 0.3,
+            maxChildSize: 0.66,
+            builder: (context, controller) => Container(
+              margin: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
+                boxShadow: [
+                  BoxShadow(
+                      color: Color(0x2E000000),
+                      blurRadius: 24,
+                      offset: Offset(0, -2)),
+                ],
+              ),
+              child: ListView(
+                controller: controller,
+                padding: EdgeInsets.fromLTRB(
+                    20, 10, 20, 20 + MediaQuery.of(context).padding.bottom),
+                children: _sheet(),
+              ),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  List<Widget> _sheet() {
+    final (label, icon) = _button;
+    final rating = _ride.clientRating;
+    final level = (_ride.clientLevel ?? 'Client').toLowerCase() == 'premium'
+        ? 'Client Premium'
+        : 'Client';
+    final photo = _ride.clientPhotoUrl;
+    final done = _currentStep == ActiveRideStep.completed;
+
+    return [
+      Center(
+        child: Container(
+          width: 42,
+          height: 5,
+          decoration: BoxDecoration(
+            color: MooviColors2.peach,
+            borderRadius: BorderRadius.circular(4),
+          ),
         ),
+      ),
+      const SizedBox(height: 12),
+      Row(children: [
+        Expanded(
+          child: MonoLabel(_stepLabel,
+              size: 10, weight: FontWeight.w700, color: MooviColors2.orange),
+        ),
+        if (_ride.scheduledAt != null)
+          ScheduledBadge(_ride.scheduledAt!, compact: true),
+      ]),
+      const SizedBox(height: 12),
+      Row(children: [
+        ClipOval(
+          child: Container(
+            width: 58,
+            height: 58,
+            color: MooviColors2.peach,
+            alignment: Alignment.center,
+            child: photo != null
+                ? Image.network(
+                    photo,
+                    headers: ApiClient.instance.authHeaders,
+                    width: 58,
+                    height: 58,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => _initial(),
+                  )
+                : _initial(),
+          ),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(_ride.clientFirstName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style:
+                    const TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 2),
+            Row(children: [
+              const Icon(Icons.star_rounded,
+                  size: 17, color: Color(0xFFF5B400)),
+              const SizedBox(width: 3),
+              Flexible(
+                child: Text(
+                  '${rating != null && rating > 0 ? rating.toStringAsFixed(1) : '–'} • $level',
+                  style: const TextStyle(
+                      fontSize: 14.5, color: MooviColors2.textGrey),
+                ),
+              ),
+            ]),
+          ]),
+        ),
+        const SizedBox(width: 8),
+        Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          Text(formatMoney(finalPrice, currency: _ride.currency),
+              style: const TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.w700,
+                  color: MooviColors2.orange)),
+          MonoLabel(
+            done ? (_isPaid ? 'RÉGLÉ' : 'À ENCAISSER') : 'ESTIMATION',
+            size: 10,
+            weight: FontWeight.w700,
+            color: _isPaid ? MooviColors2.success : MooviColors2.ink,
+          ),
+        ]),
+      ]),
+      const SizedBox(height: 16),
+      Row(children: [
+        Expanded(
+          child: OutlineBtn(
+            label: 'Appeler',
+            icon: Icons.call_outlined,
+            borderColor: MooviColors2.action,
+            height: 54,
+            onPressed: () =>
+                ContactService.call(context, _clientPhone ?? _ride.clientPhone),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: OutlineBtn(
+            label: 'Message',
+            icon: Icons.chat_outlined,
+            borderColor: MooviColors2.action,
+            height: 54,
+            onPressed: _openChat,
+          ),
+        ),
+      ]),
+      const SizedBox(height: 14),
+      OrangeButton(
+        label: label,
+        icon: icon,
+        height: 58,
+        loading: _busy,
+        onPressed: _advanceStep,
+      ),
+      if (_currentStep.index < ActiveRideStep.inProgress.index) ...[
+        const SizedBox(height: 6),
+        Center(
+          child: TextButton.icon(
+            onPressed: _busy ? null : _cancelByDriver,
+            style: TextButton.styleFrom(foregroundColor: MooviColors2.danger),
+            icon: const Icon(Icons.close_rounded, size: 18),
+            label: const Text('Annuler la course',
+                style: TextStyle(fontWeight: FontWeight.w600)),
+          ),
+        ),
+      ],
+      const SizedBox(height: 12),
+      const Divider(height: 1, color: Color(0xFFF0F1F3)),
+      const SizedBox(height: 16),
+      RouteLine(from: _ride.from, to: _ride.to, addressSize: 15),
+    ];
+  }
+
+  Widget _initial() => Text(
+        _ride.clientFirstName.isEmpty
+            ? '?'
+            : _ride.clientFirstName[0].toUpperCase(),
+        style: const TextStyle(
+            fontSize: 24,
+            fontWeight: FontWeight.w700,
+            color: MooviColors2.orange),
       );
+
+  Widget _top(String value, String label,
+          {Color valueColor = MooviColors2.ink}) =>
+      Column(mainAxisSize: MainAxisSize.min, children: [
+        Text(value,
+            style: TextStyle(
+                fontSize: 16, fontWeight: FontWeight.w500, color: valueColor)),
+        MonoLabel(label,
+            size: 9, weight: FontWeight.w700, color: MooviColors2.ink),
+      ]);
 }

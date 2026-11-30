@@ -1,23 +1,71 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../../functions.dart';
 import '../../services/api_client.dart';
 import '../../services/driver_service.dart';
+import '../../services/pawapay_service.dart';
+import '../../theme/moovi_countries.dart';
+import '../../theme/moovi_tokens.dart';
 import '../../widgets/mobile_money_payment_sheet.dart';
-import '../../widgets/moovi_scaffold.dart';
+import 'ride_cards.dart';
 import 'ride_style.dart';
 
 /// Mode de règlement choisi par le passager sur l'écran de fin de course.
 enum _PayChoice { cash, mobileMoney }
 
-/// Fin de course (maquette 16) : récapitulatif, montant à payer au
-/// chauffeur, choix du règlement (espèces ou Mobile Money), confirmation dès
-/// que la course est marquée payée (`ride:paid`), note du chauffeur.
+/// Illustration de l'en-tête (placeholder dessiné pour Moovi, à remplacer
+/// par une photo sous licence en gardant le même chemin).
+const String kRideEndCityAsset = 'assets/images/ride_end_city.png';
+
+/// Ouvre la fin de course (maquette 88) en feuille blanche par-dessus la
+/// carte du suivi. Renvoie true quand le passager choisit « Accueil ».
+Future<bool?> showRideCompletedSheet(
+  BuildContext context, {
+  required String rideId,
+  required int amount,
+  required String from,
+  required String to,
+  String? currency,
+  String distanceText = '',
+  String durationText = '',
+  Map<String, dynamic>? initialRide,
+  ValueListenable<Map<String, dynamic>>? rideUpdates,
+}) {
+  return Navigator.of(context).push<bool>(PageRouteBuilder<bool>(
+    opaque: false,
+    transitionDuration: const Duration(milliseconds: 320),
+    reverseTransitionDuration: const Duration(milliseconds: 240),
+    pageBuilder: (_, __, ___) => RideCompletedPage(
+      rideId: rideId,
+      amount: amount,
+      currency: currency,
+      from: from,
+      to: to,
+      distanceText: distanceText,
+      durationText: durationText,
+      initialRide: initialRide,
+      rideUpdates: rideUpdates,
+    ),
+    transitionsBuilder: (_, animation, __, child) => SlideTransition(
+      position: Tween(begin: const Offset(0, 1), end: Offset.zero)
+          .chain(CurveTween(curve: Curves.easeOutCubic))
+          .animate(animation),
+      child: child,
+    ),
+  ));
+}
+
+/// Fin de course (maquette 88) : itinéraire sur une illustration de ville,
+/// montant à payer au chauffeur, règlement en espèces (ou Mobile Money là où
+/// il existe), confirmation dès que la course est payée (`ride:paid`), note
+/// du chauffeur, commission plateforme.
 ///
-/// Se ferme avec « Accueil » (pop) : la carte d'accueil se réinitialise.
+/// Se ferme avec le bouton retour (retour au suivi, résultat null) ou
+/// « Accueil » (résultat true).
 class RideCompletedPage extends StatefulWidget {
   const RideCompletedPage({
     super.key,
@@ -25,20 +73,29 @@ class RideCompletedPage extends StatefulWidget {
     required this.amount,
     required this.from,
     required this.to,
+    this.currency,
     this.distanceText = '',
     this.durationText = '',
     this.initialRide,
+    this.rideUpdates,
   });
 
   final String rideId;
 
-  /// Montant restant dû au chauffeur (FCFA, après remise éventuelle).
+  /// Montant restant dû au chauffeur (entier, après remise éventuelle).
   final int amount;
+
+  /// Monnaie de la course (champ `currency`).
+  final String? currency;
   final String from;
   final String to;
   final String distanceText;
   final String durationText;
   final Map<String, dynamic>? initialRide;
+
+  /// Mises à jour de la course fournies par l'écran de suivi ; sans elles,
+  /// la page suit la course elle-même.
+  final ValueListenable<Map<String, dynamic>>? rideUpdates;
 
   @override
   State<RideCompletedPage> createState() => _RideCompletedPageState();
@@ -46,6 +103,7 @@ class RideCompletedPage extends StatefulWidget {
 
 class _RideCompletedPageState extends State<RideCompletedPage> {
   StreamSubscription<Map<String, dynamic>>? _sub;
+  Map<String, dynamic> _ride = const {};
   bool _isPaid = false;
   int? _amountDue;
   int? _paidAmount;
@@ -60,32 +118,69 @@ class _RideCompletedPageState extends State<RideCompletedPage> {
   @override
   void initState() {
     super.initState();
+    // Pays / opérateurs où l'API accepte le règlement d'une course : masque
+    // Mobile Money s'il n'est pas proposé dans le pays de la course.
+    PawaPayService.instance.loadConfiguration(ridePayment: true).then((_) {
+      if (mounted) setState(() {});
+    });
     final initial = widget.initialRide;
     if (initial != null) _apply(initial);
-    // Paiement confirmé par le chauffeur (espèces) ou par PawaPay : `ride:paid`.
-    _sub = DriverService.instance.streamRide(widget.rideId).listen((data) {
-      if (!mounted) return;
-      setState(() => _apply(data));
-    }, onError: (_) {});
+    final updates = widget.rideUpdates;
+    if (updates != null) {
+      if (updates.value.isNotEmpty) _apply(updates.value);
+      updates.addListener(_onUpdate);
+    } else {
+      // Paiement confirmé par le chauffeur (espèces) ou par PawaPay : `ride:paid`.
+      _sub = DriverService.instance.streamRide(widget.rideId).listen((data) {
+        if (!mounted) return;
+        setState(() => _apply(data));
+      }, onError: (_) {});
+    }
+  }
+
+  void _onUpdate() {
+    final data = widget.rideUpdates?.value;
+    if (!mounted || data == null || data.isEmpty) return;
+    setState(() => _apply(data));
   }
 
   void _apply(Map<String, dynamic> data) {
+    _ride = data;
     _isPaid = data['isPaid'] == true;
     _amountDue = asNum(data['amountDue'])?.round() ?? _amountDue;
     _paidAmount = asNum(data['paidAmount'])?.round();
     _paymentMethod = data['paymentMethod']?.toString();
     if (_isPaid && _paymentMethod != null) {
-      _choice = _paymentMethod == 'cash' ? _PayChoice.cash : _PayChoice.mobileMoney;
+      _choice =
+          _paymentMethod == 'cash' ? _PayChoice.cash : _PayChoice.mobileMoney;
     }
   }
 
   @override
   void dispose() {
+    widget.rideUpdates?.removeListener(_onUpdate);
     _sub?.cancel();
     super.dispose();
   }
 
-  int get _amount => _isPaid ? (_paidAmount ?? _amountDue ?? widget.amount) : (_amountDue ?? widget.amount);
+  int get _amount => _isPaid
+      ? (_paidAmount ?? _amountDue ?? widget.amount)
+      : (_amountDue ?? widget.amount);
+
+  String? get _currency => _ride['currency']?.toString() ?? widget.currency;
+
+  /// Pays de la course (champ `country`, ISO alpha-3).
+  String? get _countryCode => _ride['country']?.toString();
+
+  /// Mobile Money : absent au Maroc (MAD, espèces uniquement) et dans tout
+  /// pays sans Mobile Money ou non proposé par l'API.
+  bool get _mobileMoneyAvailable {
+    final currency = (_currency ?? currentCurrency()).toUpperCase();
+    if (currency == 'MAD') return false;
+    return rideMobileMoneyCountry(
+            countryCode: _countryCode, currency: currency) !=
+        null;
+  }
 
   Future<void> _payWithMobileMoney() async {
     if (_isPaid || _paymentSheetOpen) return;
@@ -99,6 +194,8 @@ class _RideCompletedPageState extends State<RideCompletedPage> {
       amount: _amount,
       departureAddress: widget.from,
       destinationAddress: widget.to,
+      countryCode: _countryCode,
+      currency: _currency,
       allowCash: false,
     );
     if (!mounted) return;
@@ -113,27 +210,34 @@ class _RideCompletedPageState extends State<RideCompletedPage> {
       final leave = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('Paiement non confirmé'),
-          content: Text(_choice == _PayChoice.cash
-              ? 'Le chauffeur n\'a pas encore confirmé la réception des espèces. '
-                  'Revenir quand même à l\'accueil ?'
-              : 'Le paiement Mobile Money n\'est pas encore confirmé. '
-                  'Revenir quand même à l\'accueil ?'),
+          backgroundColor: Colors.white,
+          title: const Text('Paiement non confirmé', style: MooviText.heading),
+          content: Text(
+            _choice == _PayChoice.cash
+                ? 'Le chauffeur n\'a pas encore confirmé la réception des espèces. '
+                    'Revenir quand même à l\'accueil ?'
+                : 'Le paiement Mobile Money n\'est pas encore confirmé. '
+                    'Revenir quand même à l\'accueil ?',
+            style: MooviText.body,
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Rester'),
+              child: const Text('Rester',
+                  style: TextStyle(color: MooviColors2.textGrey)),
             ),
             TextButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Accueil'),
+              child: const Text('Accueil',
+                  style: TextStyle(
+                      color: MooviColors2.action, fontWeight: FontWeight.w700)),
             ),
           ],
         ),
       );
       if (leave != true || !mounted) return;
     }
-    Navigator.of(context).pop();
+    Navigator.of(context).pop(true);
   }
 
   Future<void> _rate(int score) async {
@@ -166,158 +270,166 @@ class _RideCompletedPageState extends State<RideCompletedPage> {
 
   @override
   Widget build(BuildContext context) {
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _goHome();
-      },
-      child: Scaffold(
-        backgroundColor: Colors.white,
-        body: SafeArea(
-          child: Column(
-            children: [
-              const SizedBox(height: 4),
-              const Text(
-                'MOOVI',
-                style: TextStyle(
-                  color: RideColors.orange,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 1.5,
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-                child: Row(
-                  children: [
-                    Material(
-                      color: RideColors.orange,
-                      shape: const CircleBorder(),
-                      child: InkWell(
-                        customBorder: const CircleBorder(),
-                        onTap: _goHome,
-                        child: const SizedBox(
-                          width: 34,
-                          height: 34,
-                          child: Icon(Icons.arrow_back_rounded, color: Colors.white, size: 20),
-                        ),
-                      ),
-                    ),
-                    const Expanded(
-                      child: Text(
-                        'Fin de la course',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 19,
-                          fontWeight: FontWeight.w700,
-                          color: RideColors.brown,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 34),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(28, 10, 28, 20),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _Header(
-                        from: widget.from,
-                        to: widget.to,
-                        distanceText: widget.distanceText,
-                        durationText: widget.durationText,
-                      ),
-                      const SizedBox(height: 18),
-                      _AmountCard(amount: _amount, paid: _isPaid),
-                      const SizedBox(height: 22),
-                      _PaymentMethodCard(
-                        icon: Icons.payments_outlined,
-                        title: 'Paiement en cash',
-                        subtitle: _isPaid && _choice == _PayChoice.cash
-                            ? 'Encaissé par le chauffeur'
-                            : 'Réglez directement le chauffeur',
-                        selected: _choice == _PayChoice.cash,
-                        onTap: _isPaid
-                            ? null
-                            : () => setState(() => _choice = _PayChoice.cash),
-                      ),
-                      if (!_isPaid || _choice == _PayChoice.mobileMoney) ...[
-                        const SizedBox(height: 14),
-                        _PaymentMethodCard(
-                          icon: Icons.phone_iphone_rounded,
-                          title: 'Mobile Money',
-                          subtitle: _isPaid
-                              ? 'Réglé depuis votre téléphone'
-                              : 'Airtel Money ou Moov Money',
-                          selected: _choice == _PayChoice.mobileMoney,
-                          onTap: _isPaid ? null : _payWithMobileMoney,
-                        ),
-                      ],
-                      const SizedBox(height: 22),
-                      if (_isPaid)
-                        const _PaidBanner()
-                      else
-                        _WaitingBanner(
-                          text: _choice == _PayChoice.cash
-                              ? 'Remettez ${formatFcfa(_amount)} FCFA au chauffeur : il confirme la réception.'
-                              : 'Validez le paiement sur votre téléphone, ou touchez « Mobile Money » pour réessayer.',
-                        ),
-                      const SizedBox(height: 6),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: Text(
-                          'Commission plateforme : ${(kMooviCommissionRate * 100).round()} %',
-                          style: const TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.black87,
-                          ),
-                        ),
-                      ),
-                      if (_isPaid) ...[
-                        const SizedBox(height: 18),
-                        _RatingRow(
-                          rating: _rating,
-                          sent: _ratingSent,
-                          busy: _ratingBusy,
-                          onRate: _rate,
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(0, 8, 0, 16),
-                child: SizedBox(
-                  width: 150,
-                  height: 46,
-                  child: ElevatedButton(
-                    onPressed: _goHome,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: RideColors.dark,
-                      foregroundColor: Colors.white,
-                      shape: const StadiumBorder(),
-                      elevation: 0,
-                    ),
-                    child: const Text(
-                      'Accueil',
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                ),
-              ),
-            ],
+    final media = MediaQuery.of(context);
+    final top = media.padding.top;
+    final bottom = media.padding.bottom;
+    final mobileMoney = _mobileMoneyAvailable;
+    final showMobileMoney =
+        mobileMoney && (!_isPaid || _choice == _PayChoice.mobileMoney);
+
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: Stack(
+        children: [
+          Positioned(
+            top: top + 8,
+            left: 16,
+            child: RoundBackButton(
+              onTap: () => Navigator.of(context).pop(),
+              tooltip: 'Retour au suivi',
+            ),
           ),
-        ),
+          Positioned.fill(
+            top: top + 60,
+            child: Container(
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
+                boxShadow: [
+                  BoxShadow(
+                      color: Color(0x26000000),
+                      blurRadius: 24,
+                      offset: Offset(0, -4)),
+                ],
+              ),
+              child: Column(
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(20, 22, 20, 6),
+                    child: Text(
+                      'Fin de la course',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                        color: MooviColors2.brown,
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(24, 12, 24, 16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _Header(
+                            from: widget.from,
+                            to: widget.to,
+                            distanceText: widget.distanceText,
+                            durationText: widget.durationText,
+                          ),
+                          const SizedBox(height: 18),
+                          _AmountCard(
+                            amount: _amount,
+                            currency: _currency,
+                            paid: _isPaid,
+                          ),
+                          const SizedBox(height: 18),
+                          _PaymentMethodCard(
+                            icon: Icons.payments_outlined,
+                            iconBackground: MooviColors2.yellowChip,
+                            title: 'Paiement en cash',
+                            subtitle: _isPaid && _choice == _PayChoice.cash
+                                ? 'Encaissé par le chauffeur'
+                                : 'Réglez directement le chauffeur',
+                            selected: _choice == _PayChoice.cash,
+                            onTap: _isPaid || !mobileMoney
+                                ? null
+                                : () =>
+                                    setState(() => _choice = _PayChoice.cash),
+                          ),
+                          if (showMobileMoney) ...[
+                            const SizedBox(height: 12),
+                            _PaymentMethodCard(
+                              icon: Icons.phone_iphone_rounded,
+                              iconBackground: MooviColors2.peachStrong,
+                              title: 'Mobile Money',
+                              subtitle: _isPaid
+                                  ? 'Réglé depuis votre téléphone'
+                                  : 'Payez depuis votre téléphone',
+                              selected: _choice == _PayChoice.mobileMoney,
+                              onTap: _isPaid ? null : _payWithMobileMoney,
+                            ),
+                          ],
+                          const SizedBox(height: 18),
+                          if (_isPaid)
+                            const _PaidBanner()
+                          else
+                            _WaitingBanner(
+                              text: _choice == _PayChoice.cash
+                                  ? 'Remettez ${formatMoney(_amount, currency: _currency)} '
+                                      'au chauffeur : il confirme la réception.'
+                                  : 'Validez le paiement sur votre téléphone, ou '
+                                      'touchez « Mobile Money » pour réessayer.',
+                            ),
+                          const SizedBox(height: 6),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: Text(
+                              'Commission plateforme : '
+                              '${(kMooviCommissionRate * 100).round()} %',
+                              style: const TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: MooviColors2.ink,
+                              ),
+                            ),
+                          ),
+                          // Course terminée : on invite à noter le chauffeur
+                          // (l'API accepte la note dès `completed`).
+                          const SizedBox(height: 14),
+                          _RatingRow(
+                            rating: _rating,
+                            sent: _ratingSent,
+                            busy: _ratingBusy,
+                            onRate: _rate,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(0, 6, 0, 14 + bottom),
+                    child: SizedBox(
+                      width: 150,
+                      height: 46,
+                      child: ElevatedButton(
+                        onPressed: _goHome,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: MooviColors2.navy,
+                          foregroundColor: Colors.white,
+                          shape: const StadiumBorder(),
+                          elevation: 0,
+                        ),
+                        child: const Text(
+                          'Accueil',
+                          style: TextStyle(
+                              fontSize: 15, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
 }
 
+/// Illustration de ville avec l'encart ITINÉRAIRE.
 class _Header extends StatelessWidget {
   const _Header({
     required this.from,
@@ -336,50 +448,39 @@ class _Header extends StatelessWidget {
     return Container(
       height: 190,
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(30),
-        gradient: const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color(0xFFFFC57A), MooviGradient.end, MooviGradient.start],
-        ),
-        boxShadow: [
+        borderRadius: BorderRadius.circular(28),
+        color: MooviColors2.peach,
+        boxShadow: const [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.15),
-            blurRadius: 18,
-            offset: const Offset(0, 8),
-          ),
+              color: Color(0x26000000), blurRadius: 18, offset: Offset(0, 8)),
         ],
       ),
       clipBehavior: Clip.antiAlias,
       child: Stack(
+        fit: StackFit.expand,
         children: [
-          // Illustration : silhouette de ville sur le dégradé.
-          Positioned(
-            left: -10,
-            right: -10,
-            top: 14,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                for (final s in const [64.0, 92.0, 76.0, 110.0, 70.0, 88.0])
-                  Icon(
-                    Icons.location_city_rounded,
-                    size: s,
-                    color: Colors.white.withValues(alpha: 0.22),
-                  ),
-              ],
+          Image.asset(
+            kRideEndCityAsset,
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [MooviColors2.peachStrong, MooviColors2.soft],
+                ),
+              ),
             ),
           ),
           Positioned(
             left: 14,
             right: 14,
-            bottom: 18,
+            bottom: 16,
             child: Container(
-              padding: const EdgeInsets.fromLTRB(14, 12, 16, 12),
+              padding: const EdgeInsets.fromLTRB(12, 10, 14, 10),
               decoration: BoxDecoration(
                 color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(MooviShape.radius),
               ),
               child: Row(
                 children: [
@@ -387,23 +488,24 @@ class _Header extends StatelessWidget {
                     width: 38,
                     height: 38,
                     decoration: BoxDecoration(
-                      color: RideColors.orange,
+                      color: MooviColors2.accent,
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: const Icon(Icons.route_rounded, color: Colors.white, size: 22),
+                    child: const Icon(Icons.route_rounded,
+                        color: Colors.white, size: 22),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
+                        Text(
                           'ITINÉRAIRE',
                           style: TextStyle(
                             fontSize: 10.5,
-                            letterSpacing: 0.6,
+                            letterSpacing: 0.8,
                             fontWeight: FontWeight.w600,
-                            color: RideColors.brownLabel,
+                            color: MooviColors2.brown.withValues(alpha: 0.8),
                           ),
                         ),
                         Text(
@@ -413,7 +515,7 @@ class _Header extends StatelessWidget {
                           style: const TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w600,
-                            color: RideColors.brown,
+                            color: MooviColors2.brown,
                           ),
                         ),
                       ],
@@ -429,13 +531,14 @@ class _Header extends StatelessWidget {
                           style: const TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w700,
-                            color: RideColors.brownMid,
+                            color: MooviColors2.brown,
                           ),
                         ),
                       if (durationText.isNotEmpty)
                         Text(
                           durationText,
-                          style: const TextStyle(fontSize: 11, color: RideColors.brownLabel),
+                          style: const TextStyle(
+                              fontSize: 11, color: MooviColors2.textGrey),
                         ),
                     ],
                   ),
@@ -450,8 +553,14 @@ class _Header extends StatelessWidget {
 }
 
 class _AmountCard extends StatelessWidget {
-  const _AmountCard({required this.amount, required this.paid});
+  const _AmountCard({
+    required this.amount,
+    required this.currency,
+    required this.paid,
+  });
+
   final int amount;
+  final String? currency;
   final bool paid;
 
   @override
@@ -459,14 +568,16 @@ class _AmountCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 26, horizontal: 16),
       decoration: BoxDecoration(
-        color: RideColors.cream,
+        color: MooviColors2.peachCard,
         borderRadius: BorderRadius.circular(28),
       ),
       child: Column(
         children: [
           Text(
-            paid ? 'Montant réglé au chauffeur' : 'Montant à payer au chauffeur',
-            style: const TextStyle(fontSize: 15, color: RideColors.brownMid),
+            paid
+                ? 'Montant réglé au chauffeur'
+                : 'Montant à payer au chauffeur',
+            style: const TextStyle(fontSize: 15, color: MooviColors2.brown),
           ),
           const SizedBox(height: 6),
           FittedBox(
@@ -477,20 +588,20 @@ class _AmountCard extends StatelessWidget {
               textBaseline: TextBaseline.alphabetic,
               children: [
                 Text(
-                  formatFcfa(amount),
+                  formatAmount(amount),
                   style: const TextStyle(
                     fontSize: 44,
                     fontWeight: FontWeight.w800,
-                    color: RideColors.brown,
+                    color: MooviColors2.brown,
                   ),
                 ),
-                const SizedBox(width: 6),
-                const Text(
-                  'FCFA',
-                  style: TextStyle(
+                const SizedBox(width: 10),
+                Text(
+                  currencyLabel(currency),
+                  style: const TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.w700,
-                    color: RideColors.brownMid,
+                    color: MooviColors2.brown,
                   ),
                 ),
               ],
@@ -505,6 +616,7 @@ class _AmountCard extends StatelessWidget {
 class _PaymentMethodCard extends StatelessWidget {
   const _PaymentMethodCard({
     required this.icon,
+    required this.iconBackground,
     required this.title,
     required this.subtitle,
     required this.selected,
@@ -512,6 +624,7 @@ class _PaymentMethodCard extends StatelessWidget {
   });
 
   final IconData icon;
+  final Color iconBackground;
   final String title;
   final String subtitle;
   final bool selected;
@@ -521,26 +634,20 @@ class _PaymentMethodCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return Material(
       color: Colors.white,
-      borderRadius: BorderRadius.circular(30),
+      borderRadius: BorderRadius.circular(28),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(30),
+        borderRadius: BorderRadius.circular(28),
         child: Ink(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(18),
           decoration: BoxDecoration(
             color: Colors.white,
-            borderRadius: BorderRadius.circular(30),
+            borderRadius: BorderRadius.circular(28),
             border: Border.all(
-              color: selected ? RideColors.brownMid.withValues(alpha: 0.35) : const Color(0xFFF1E6DA),
+              color: selected ? MooviColors2.peachStrong : MooviColors2.border,
               width: 2,
             ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.06),
-                blurRadius: 12,
-                offset: const Offset(0, 4),
-              ),
-            ],
+            boxShadow: MooviShape.softShadow,
           ),
           child: Row(
             children: [
@@ -548,10 +655,10 @@ class _PaymentMethodCard extends StatelessWidget {
                 width: 56,
                 height: 56,
                 decoration: BoxDecoration(
-                  color: const Color(0xFFFFD60A),
-                  borderRadius: BorderRadius.circular(16),
+                  color: iconBackground,
+                  borderRadius: BorderRadius.circular(MooviShape.radius),
                 ),
-                child: Icon(icon, color: RideColors.brown, size: 30),
+                child: Icon(icon, color: MooviColors2.brown, size: 30),
               ),
               const SizedBox(width: 16),
               Expanded(
@@ -563,13 +670,14 @@ class _PaymentMethodCard extends StatelessWidget {
                       style: const TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.w600,
-                        color: RideColors.brown,
+                        color: MooviColors2.brown,
                       ),
                     ),
                     const SizedBox(height: 2),
                     Text(
                       subtitle,
-                      style: const TextStyle(fontSize: 13, color: RideColors.brownMid),
+                      style: const TextStyle(
+                          fontSize: 13, color: MooviColors2.brown),
                     ),
                   ],
                 ),
@@ -578,14 +686,15 @@ class _PaymentMethodCard extends StatelessWidget {
                 width: 22,
                 height: 22,
                 decoration: BoxDecoration(
-                  color: selected ? RideColors.brownMid : Colors.transparent,
+                  color: selected ? MooviColors2.brown : Colors.transparent,
                   shape: BoxShape.circle,
                   border: selected
                       ? null
-                      : Border.all(color: const Color(0xFFE2D2C1), width: 2),
+                      : Border.all(color: MooviColors2.border, width: 2),
                 ),
                 child: selected
-                    ? const Icon(Icons.check_rounded, color: Colors.white, size: 15)
+                    ? const Icon(Icons.check_rounded,
+                        color: Colors.white, size: 15)
                     : null,
               ),
             ],
@@ -604,20 +713,21 @@ class _PaidBanner extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
       decoration: BoxDecoration(
-        color: RideColors.cream,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFFFD9B8)),
+        color: MooviColors2.peach,
+        borderRadius: BorderRadius.circular(MooviShape.radius),
+        border: Border.all(color: MooviColors2.peachStrong),
       ),
       child: Row(
         children: [
           Container(
-            width: 34,
-            height: 34,
+            width: 36,
+            height: 36,
             decoration: BoxDecoration(
-              color: RideColors.success.withValues(alpha: 0.15),
+              color: MooviColors2.success.withValues(alpha: 0.15),
               shape: BoxShape.circle,
             ),
-            child: const Icon(Icons.verified_rounded, color: RideColors.success, size: 22),
+            child: const Icon(Icons.verified_rounded,
+                color: MooviColors2.success, size: 22),
           ),
           const SizedBox(width: 14),
           const Expanded(
@@ -629,12 +739,12 @@ class _PaidBanner extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
-                    color: RideColors.brown,
+                    color: MooviColors2.brown,
                   ),
                 ),
                 Text(
                   'Merci pour votre course',
-                  style: TextStyle(fontSize: 12, color: RideColors.brownMid),
+                  style: TextStyle(fontSize: 12, color: MooviColors2.brown),
                 ),
               ],
             ),
@@ -654,18 +764,19 @@ class _WaitingBanner extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
       decoration: BoxDecoration(
-        color: RideColors.creamLight,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFFFD9B8)),
+        color: MooviColors2.peach,
+        borderRadius: BorderRadius.circular(MooviShape.radius),
+        border: Border.all(color: MooviColors2.peachStrong),
       ),
       child: Row(
         children: [
           const SizedBox(
-            width: 34,
-            height: 34,
+            width: 36,
+            height: 36,
             child: Padding(
-              padding: EdgeInsets.all(7),
-              child: CircularProgressIndicator(strokeWidth: 2.4, color: RideColors.orange),
+              padding: EdgeInsets.all(8),
+              child: CircularProgressIndicator(
+                  strokeWidth: 2.4, color: MooviColors2.action),
             ),
           ),
           const SizedBox(width: 14),
@@ -678,12 +789,13 @@ class _WaitingBanner extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
-                    color: RideColors.brown,
+                    color: MooviColors2.brown,
                   ),
                 ),
                 Text(
                   text,
-                  style: const TextStyle(fontSize: 12, color: RideColors.brownMid),
+                  style:
+                      const TextStyle(fontSize: 12, color: MooviColors2.brown),
                 ),
               ],
             ),
@@ -717,21 +829,22 @@ class _RatingRow extends StatelessWidget {
           style: const TextStyle(
             fontSize: 14,
             fontWeight: FontWeight.w600,
-            color: RideColors.brown,
+            color: MooviColors2.brown,
           ),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 2),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             for (var i = 1; i <= 5; i++)
               IconButton(
                 visualDensity: VisualDensity.compact,
+                tooltip: '$i étoile${i > 1 ? 's' : ''}',
                 onPressed: sent || busy ? null : () => onRate(i),
                 icon: Icon(
                   i <= rating ? Icons.star_rounded : Icons.star_border_rounded,
-                  color: RideColors.star,
-                  size: 30,
+                  color: kRideStarColor,
+                  size: 32,
                 ),
               ),
           ],

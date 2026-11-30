@@ -1,50 +1,27 @@
-import 'dart:math' as math;
-
-import 'package:fl_chart/fl_chart.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:moovi/widgets/moovi_scaffold.dart';
 
 import '../../services/api_client.dart';
 import '../../services/driver_service.dart';
 import '../../services/realtime_service.dart' show LiveRefresh;
+import '../../theme/moovi_tokens.dart';
+import '../../widgets/account_pages.dart';
 import '../../widgets/moovi_refresh.dart';
 import '../../widgets/user_bottom_nav_bar.dart';
+import '../test/driver_theme.dart';
 import 'driver_wallet_history_page.dart';
+import 'mobile_money_sheet.dart';
 import 'moovi_format.dart';
-import 'recharge_wallet_sheet.dart';
+import 'recharge_wallet_page.dart';
 import 'wallet_widgets.dart';
 
-/// Période du graphique des gains.
-enum WalletPeriod {
-  week('Semaine'),
-  month('Mois'),
-  year('Année');
-
-  const WalletPeriod(this.label);
-  final String label;
-
-  /// Début de la période en cours (heure locale).
-  DateTime start(DateTime now) {
-    final today = DateTime(now.year, now.month, now.day);
-    switch (this) {
-      case WalletPeriod.week:
-        return today.subtract(Duration(days: today.weekday - 1));
-      case WalletPeriod.month:
-        return DateTime(now.year, now.month);
-      case WalletPeriod.year:
-        return DateTime(now.year);
-    }
-  }
-}
-
-/// « Mon Wallet » du chauffeur (maquette 20).
-/// Source : `GET /api/wallet` (solde + transactions), rechargé en temps réel
-/// (`wallet:updated`, `ride:paid`).
+/// « Mon Wallet » du chauffeur (maquette 111), onglet « Solde » ou page
+/// poussée depuis l'espace chauffeur. Source : `GET /api/wallet`, rechargé en
+/// temps réel (`wallet:updated`, `ride:paid`) et par « tirer pour rafraîchir ».
 class DriverWalletPage extends StatefulWidget {
   const DriverWalletPage({super.key, this.embedded = false});
 
-  /// true quand la page est affichée dans l'onglet « WALLET » (barre du bas).
+  /// true quand la page est affichée dans l'onglet « Solde » (barre du bas).
   final bool embedded;
 
   @override
@@ -52,601 +29,433 @@ class DriverWalletPage extends StatefulWidget {
 }
 
 class _DriverWalletPageState extends State<DriverWalletPage> {
-  WalletPeriod _period = WalletPeriod.week;
   final _refresh = LiveRefresh();
   late Stream<Map<String, dynamic>> _wallet = _open();
+  WalletInfo? _last;
 
-  /// Charge toutes les transactions de la période affichée par le graphique.
   Stream<Map<String, dynamic>> _open() =>
-      DriverService.instance.streamDriverWallet(
-          since: _period.start(DateTime.now()), refresh: _refresh);
+      DriverService.instance.streamDriverWallet(refresh: _refresh, perPage: 5);
 
-  void _setPeriod(WalletPeriod period) {
-    if (period == _period) return;
-    setState(() {
-      _period = period;
-      _wallet = _open();
-    });
+  void _openHistory() => Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => DriverWalletHistoryPage(wallet: _last)));
+
+  Future<void> _recharge() async {
+    final ok = await openRechargeWallet(context, wallet: _last);
+    if (ok == true && mounted) await _refresh();
   }
+
+  void _openSupport() => Navigator.of(context)
+      .push(MaterialPageRoute(builder: (_) => const SupportPage()));
+
+  double get _bottomInset => widget.embedded
+      ? mooviNavBarInset(context) - 6
+      : MediaQuery.of(context).padding.bottom + 16;
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: MooviGradient.start,
-      body: MooviGradientBackground(
-        child: SafeArea(
-          bottom: !widget.embedded,
-          child: Column(
-            children: [
-              if (widget.embedded)
-                const _CenteredTitle('Mon Wallet')
-              else
-                const MooviHeader(title: 'Mon Wallet'),
-              Expanded(
-                child: MooviRefresh(
-                  onRefresh: _refresh.call,
-                  child: StreamBuilder<Map<String, dynamic>>(
-                    stream: _wallet,
-                    builder: (context, snap) {
-                      if (snap.hasError && !snap.hasData) {
-                        return RefreshableFill(
-                          child: _ErrorState(
-                            message: errorMessage(snap.error!),
+      backgroundColor: Colors.white,
+      body: SafeArea(
+        bottom: false,
+        child: Column(children: [
+          WalletTopBar(
+            title: 'Mon Wallet',
+            leading: widget.embedded
+                ? WalletReceiptButton(onTap: _openHistory)
+                : const RoundBackButton(),
+          ),
+          Expanded(
+            child: StreamBuilder<Map<String, dynamic>>(
+              stream: _wallet,
+              builder: (context, snap) {
+                if (snap.hasError && !snap.hasData) {
+                  return MooviRefresh(
+                    onRefresh: _refresh.call,
+                    child: RefreshableFill(
+                      child: Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Center(
+                          child: WalletEmptyCard(
+                            icon: Icons.cloud_off_rounded,
+                            title: 'Impossible de charger le wallet',
+                            text: errorMessage(snap.error!),
                             onRetry: () => setState(() => _wallet = _open()),
                           ),
-                        );
-                      }
-                      if (!snap.hasData) {
-                        return const Center(
-                          child: CircularProgressIndicator(color: Colors.white),
-                        );
-                      }
-                      return _buildContent(snap.data!);
-                    },
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildContent(Map<String, dynamic> data) {
-    final balance = asNum(data['walletBalance']) ?? 0;
-    final blocked = data['isWalletBlocked'] == true || balance < 0;
-    final txs = (data['transactions'] as List? ?? const [])
-        .whereType<Map>()
-        .map((e) => WalletTx(Map<String, dynamic>.from(e)))
-        .toList();
-    final rides = txs.where((t) => t.isCommission && !t.isFailed).toList();
-    final rate = walletCommissionRate(data, txs);
-
-    return ListView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: EdgeInsets.fromLTRB(
-        20,
-        0,
-        20,
-        widget.embedded ? mooviNavBarInset(context) : 24,
-      ),
-      children: [
-        _BalanceHeader(
-          balance: balance,
-          period: _period,
-          onPeriodChanged: _setPeriod,
-        ),
-        const SizedBox(height: 10),
-        _RechargeRow(
-          driverId: data['driverId']?.toString() ?? '',
-          blocked: blocked,
-        ),
-        const SizedBox(height: 18),
-        SizedBox(
-          height: 230,
-          child: _EarningsChart(rides: rides, period: _period),
-        ),
-        const SizedBox(height: 22),
-        _CommissionCard(rate: rate),
-        const SizedBox(height: 24),
-        Row(
-          children: [
-            const Expanded(
-              child: Text(
-                'Historique',
-                style: TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w700,
-                  color: Colors.white,
-                ),
-              ),
-            ),
-            TextButton(
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute(
-                    builder: (_) => const DriverWalletHistoryPage()),
-              ),
-              style: TextButton.styleFrom(
-                foregroundColor: Colors.white.withValues(alpha: 0.85),
-              ),
-              child: const Text('Voir tout',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        if (txs.isEmpty)
-          const WalletEmptyCard(
-            title: 'Aucune opération pour le moment',
-            text: 'Vos gains apparaîtront ici après chaque course.',
-          )
-        else
-          ...buildWalletCards(txs, limit: 3),
-      ],
-    );
-  }
-}
-
-class _CenteredTitle extends StatelessWidget {
-  const _CenteredTitle(this.title);
-  final String title;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-      child: Column(
-        children: [
-          const Text(
-            'MOOVI',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 11,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 1.5,
-            ),
-          ),
-          const SizedBox(height: 10),
-          Text(
-            title,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 20,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ErrorState extends StatelessWidget {
-  const _ErrorState({required this.message, required this.onRetry});
-  final String message;
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.cloud_off_rounded, color: Colors.white, size: 44),
-            const SizedBox(height: 12),
-            Text(
-              message,
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white, fontSize: 14),
-            ),
-            const SizedBox(height: 14),
-            OutlinedButton(
-              onPressed: onRetry,
-              style: OutlinedButton.styleFrom(
-                foregroundColor: Colors.white,
-                side: const BorderSide(color: Colors.white),
-                shape: const StadiumBorder(),
-              ),
-              child: const Text('Réessayer'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-// -----------------------------------------------------------------------------
-// Solde + sélecteur de période
-// -----------------------------------------------------------------------------
-
-class _BalanceHeader extends StatelessWidget {
-  const _BalanceHeader({
-    required this.balance,
-    required this.period,
-    required this.onPeriodChanged,
-  });
-
-  final num balance;
-  final WalletPeriod period;
-  final ValueChanged<WalletPeriod> onPeriodChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Solde total',
-                style: TextStyle(
-                  fontSize: 15,
-                  color: Colors.white.withValues(alpha: 0.9),
-                ),
-              ),
-              FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  formatFcfa(balance),
-                  style: const TextStyle(
-                    fontSize: 28,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 12),
-        PopupMenuButton<WalletPeriod>(
-          initialValue: period,
-          onSelected: onPeriodChanged,
-          color: Colors.white,
-          tooltip: 'Période',
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          itemBuilder: (_) => [
-            for (final p in WalletPeriod.values)
-              PopupMenuItem(value: p, child: Text(p.label)),
-          ],
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
-            margin: const EdgeInsets.only(bottom: 6),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  period.label,
-                  style: const TextStyle(fontSize: 14, color: kWalletInk),
-                ),
-                const SizedBox(width: 10),
-                const Icon(Icons.keyboard_arrow_down_rounded,
-                    size: 20, color: kWalletInk),
-              ],
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _RechargeRow extends StatelessWidget {
-  const _RechargeRow({required this.driverId, required this.blocked});
-  final String driverId;
-  final bool blocked;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (blocked) ...[
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: const Color(0xFFFFE1DE),
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: const Row(
-              children: [
-                Icon(Icons.warning_amber_rounded, color: Color(0xFFC62828)),
-                SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'Solde insuffisant : rechargez pour continuer à recevoir des courses.',
-                    style: TextStyle(fontSize: 12.5, color: Color(0xFF8E1B1B)),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 10),
-        ],
-        SizedBox(
-          height: 40,
-          child: ElevatedButton.icon(
-            onPressed: () =>
-                showRechargeWalletSheet(context: context, driverId: driverId),
-            icon: const Icon(Icons.add_card_rounded, size: 18),
-            label: const Text(
-              'Recharger mon compte',
-              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
-            ),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.white,
-              foregroundColor: MooviGradient.end,
-              elevation: 0,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              shape: const StadiumBorder(),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-// -----------------------------------------------------------------------------
-// Graphique des gains nets
-// -----------------------------------------------------------------------------
-
-class _Bucket {
-  _Bucket(this.label);
-  final String label;
-  double value = 0;
-}
-
-const _weekDays = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'];
-const _months = [
-  'Jan',
-  'Fév',
-  'Mar',
-  'Avr',
-  'Mai',
-  'Juin',
-  'Juil',
-  'Août',
-  'Sep',
-  'Oct',
-  'Nov',
-  'Déc',
-];
-
-/// Découpe la période courante en sous-périodes et y cumule les gains nets
-/// (prix de la course − commission). Retourne les seaux et l'index de la
-/// sous-période en cours.
-(List<_Bucket>, int) _buildBuckets(List<WalletTx> rides, WalletPeriod period) {
-  final now = DateTime.now();
-  final today = DateTime(now.year, now.month, now.day);
-  late final List<_Bucket> buckets;
-  late final int current;
-  late final int? Function(DateTime d) indexOf;
-
-  switch (period) {
-    case WalletPeriod.week:
-      final monday = period.start(now);
-      buckets = [for (final d in _weekDays) _Bucket(d)];
-      current = today.weekday - 1;
-      indexOf = (d) {
-        final i = DateTime(d.year, d.month, d.day).difference(monday).inDays;
-        return i >= 0 && i < 7 ? i : null;
-      };
-    case WalletPeriod.month:
-      final daysInMonth = DateTime(now.year, now.month + 1, 0).day;
-      final count = (daysInMonth - 1) ~/ 7 + 1;
-      buckets = [for (var i = 1; i <= count; i++) _Bucket('S$i')];
-      current = (now.day - 1) ~/ 7;
-      indexOf = (d) =>
-          d.year == now.year && d.month == now.month ? (d.day - 1) ~/ 7 : null;
-    case WalletPeriod.year:
-      buckets = [for (final m in _months) _Bucket(m)];
-      current = now.month - 1;
-      indexOf = (d) => d.year == now.year ? d.month - 1 : null;
-  }
-
-  for (final tx in rides) {
-    final net = tx.net;
-    final i = indexOf(tx.date ?? now);
-    if (net != null && i != null) buckets[i].value += net.toDouble();
-  }
-  return (buckets, current);
-}
-
-class _EarningsChart extends StatelessWidget {
-  const _EarningsChart({required this.rides, required this.period});
-
-  final List<WalletTx> rides;
-  final WalletPeriod period;
-
-  @override
-  Widget build(BuildContext context) {
-    final (buckets, current) = _buildBuckets(rides, period);
-    final maxValue = buckets.fold<double>(0, (m, b) => math.max(m, b.value));
-    final maxY = maxValue <= 0 ? 10000.0 : _niceCeil(maxValue * 1.15);
-    final barWidth = buckets.length > 7 ? 14.0 : 26.0;
-
-    const axisStyle = TextStyle(color: Colors.white, fontSize: 11);
-
-    return Semantics(
-      label:
-          'Gains nets par ${period == WalletPeriod.year ? 'mois' : period == WalletPeriod.month ? 'semaine' : 'jour'}',
-      child: BarChart(
-        BarChartData(
-          maxY: maxY,
-          minY: 0,
-          alignment: BarChartAlignment.spaceAround,
-          gridData: const FlGridData(show: false),
-          borderData: FlBorderData(
-            show: true,
-            border: Border(
-              left: BorderSide(color: Colors.white.withValues(alpha: 0.6)),
-              bottom: BorderSide(color: Colors.white.withValues(alpha: 0.6)),
-            ),
-          ),
-          titlesData: FlTitlesData(
-            topTitles:
-                const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-            rightTitles:
-                const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-            leftTitles: AxisTitles(
-              sideTitles: SideTitles(
-                showTitles: true,
-                reservedSize: 40,
-                interval: maxY / 4,
-                getTitlesWidget: (value, meta) {
-                  if (value == 0) return const SizedBox.shrink();
-                  return SideTitleWidget(
-                    meta: meta,
-                    child: Text(formatCompact(value), style: axisStyle),
-                  );
-                },
-              ),
-            ),
-            bottomTitles: AxisTitles(
-              sideTitles: SideTitles(
-                showTitles: true,
-                reservedSize: 28,
-                getTitlesWidget: (value, meta) {
-                  final i = value.toInt();
-                  if (i < 0 || i >= buckets.length) {
-                    return const SizedBox.shrink();
-                  }
-                  return SideTitleWidget(
-                    meta: meta,
-                    child: Text(
-                      buckets[i].label,
-                      style: axisStyle.copyWith(
-                        fontSize: buckets.length > 7 ? 9.5 : 12,
-                        fontWeight:
-                            i == current ? FontWeight.w700 : FontWeight.w400,
+                        ),
                       ),
                     ),
                   );
-                },
-              ),
-            ),
-          ),
-          barTouchData: BarTouchData(
-            touchTooltipData: BarTouchTooltipData(
-              getTooltipColor: (_) => Colors.white,
-              tooltipBorderRadius: BorderRadius.circular(8),
-              getTooltipItem: (group, _, rod, __) => BarTooltipItem(
-                formatFcfa(rod.toY),
-                const TextStyle(
-                  color: kWalletInk,
-                  fontWeight: FontWeight.w700,
-                  fontSize: 12,
-                ),
-              ),
-            ),
-          ),
-          barGroups: [
-            for (var i = 0; i < buckets.length; i++)
-              BarChartGroupData(
-                x: i,
-                barRods: [
-                  BarChartRodData(
-                    toY: buckets[i].value,
-                    width: barWidth,
-                    borderRadius: BorderRadius.circular(5),
-                    borderSide: const BorderSide(color: Colors.white, width: 1),
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: i == current
-                          ? const [MooviGradient.end, Colors.black]
-                          : const [Color(0xFF2A1503), Colors.black],
-                    ),
+                }
+                if (!snap.hasData) {
+                  return const Center(
+                      child: CircularProgressIndicator(
+                          color: MooviColors2.orange));
+                }
+                final wallet = WalletInfo(snap.data!);
+                _last = wallet;
+                return Stack(children: [
+                  MooviRefresh(
+                    onRefresh: _refresh.call,
+                    child: _content(wallet),
                   ),
-                ],
-              ),
-          ],
-        ),
+                  Positioned(
+                    left: 20,
+                    right: 20,
+                    bottom: _bottomInset,
+                    child: _bottomAction(wallet),
+                  ),
+                ]);
+              },
+            ),
+          ),
+        ]),
       ),
     );
   }
 
-  /// Arrondit vers le haut à une valeur « ronde » (1, 2, 2.5, 5 × 10^n).
-  static double _niceCeil(double v) {
-    final exp = math.pow(10, (math.log(v) / math.ln10).floor()).toDouble();
-    for (final m in const [1.0, 2.0, 2.5, 5.0, 10.0]) {
-      if (v <= m * exp) return m * exp;
+  Widget _bottomAction(WalletInfo wallet) {
+    if (!rechargeAvailable(wallet)) {
+      return Container(
+        padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+        decoration: BoxDecoration(
+          color: MooviColors2.peach,
+          borderRadius: BorderRadius.circular(16),
+          boxShadow: MooviShape.softShadow,
+        ),
+        child: Row(children: [
+          const Icon(Icons.support_agent_rounded, color: MooviColors2.orange),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(rechargeUnavailableText(wallet),
+                style: const TextStyle(fontSize: 12.5, height: 1.35)),
+          ),
+          TextButton(
+            onPressed: _openSupport,
+            style: TextButton.styleFrom(foregroundColor: MooviColors2.orange),
+            child: const Text('Assistance',
+                style: TextStyle(fontWeight: FontWeight.w700)),
+          ),
+        ]),
+      );
     }
-    return 10 * exp;
+    return Center(
+      child: SizedBox(
+        width: 260,
+        child: OrangeButton(
+            label: 'Recharger le solde', height: 52, onPressed: _recharge),
+      ),
+    );
+  }
+
+  Widget _content(WalletInfo w) {
+    final entries = walletEntries(w.transactions).take(5).toList();
+    final active = w.serviceActive;
+
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: EdgeInsets.fromLTRB(20, 0, 20, _bottomInset + 84),
+      children: [
+        // Service actif / suspendu + pays
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: active ? MooviColors2.chipGrey : MooviColors2.dangerSoft,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Row(children: [
+            Container(
+              width: 10,
+              height: 10,
+              decoration: BoxDecoration(
+                color: active ? MooviColors2.action : MooviColors2.danger,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: MonoLabel(
+                active
+                    ? 'Service actif • Prêt pour les courses'
+                    : w.isBlocked
+                        ? 'Service suspendu • Solde insuffisant'
+                        : 'Service suspendu • Dossier non validé',
+                size: 11.5,
+                weight: FontWeight.w600,
+                color: MooviColors2.ink,
+              ),
+            ),
+            const SizedBox(width: 8),
+            MonoLabel(w.countryName,
+                size: 11.5,
+                weight: FontWeight.w700,
+                color: MooviColors2.action),
+          ]),
+        ),
+        if (w.isBlocked || w.isLow) ...[
+          const SizedBox(height: 12),
+          WalletAlertBanner(
+            wallet: w,
+            rechargeLabel: rechargeAvailable(w) ? 'Recharger' : 'Assistance',
+            onRecharge: rechargeAvailable(w) ? _recharge : _openSupport,
+          ),
+        ],
+        const SizedBox(height: 14),
+        Row(children: [
+          const _GreyChip(children: [
+            Icon(Icons.account_balance_wallet_outlined,
+                size: 18, color: MooviColors2.orange),
+            SizedBox(width: 8),
+            MonoLabel('SOLDE DISPONIBLE',
+                size: 11, color: MooviColors2.ink),
+          ]),
+          const Spacer(),
+          _GreyChip(children: [
+            Icon(Icons.circle,
+                size: 7,
+                color: active ? MooviColors2.orange : MooviColors2.danger),
+            const SizedBox(width: 6),
+            Text(active ? 'Compte actif' : 'Compte suspendu',
+                style:
+                    const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
+          ]),
+        ]),
+        const SizedBox(height: 14),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text.rich(TextSpan(children: [
+            TextSpan(
+              text: formatNumber(w.balance),
+              style: const TextStyle(
+                fontSize: 40,
+                fontWeight: FontWeight.w700,
+                color: MooviColors2.ink,
+                letterSpacing: -0.5,
+              ),
+            ),
+            TextSpan(
+              text: ' ${w.currencyText}',
+              style: const TextStyle(
+                fontSize: 30,
+                fontWeight: FontWeight.w500,
+                color: MooviColors2.action,
+              ),
+            ),
+          ])),
+        ),
+        const SizedBox(height: 4),
+        Row(children: [
+          const Expanded(
+            child: Text('Compte chauffeur MOOvi',
+                style: TextStyle(fontSize: 16, color: MooviColors2.textGrey)),
+          ),
+          MonoLabel('•  ID: #${w.displayCode}',
+              size: 12, color: MooviColors2.ink),
+        ]),
+        const SizedBox(height: 14),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          decoration: BoxDecoration(
+            color: MooviColors2.chipGrey,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Row(children: [
+            const Icon(Icons.verified_user_outlined,
+                size: 20, color: MooviColors2.orange),
+            const SizedBox(width: 10),
+            const Expanded(
+              child: Text('Seuil de blocage', style: TextStyle(fontSize: 15)),
+            ),
+            Text(w.money(w.minBalance),
+                style:
+                    const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+          ]),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          'Les commissions (${formatRate(w.commissionRate)} du prix final) sont '
+          'prélevées sur ce solde à la fin de chaque course. À ${w.money(w.minBalance)} '
+          'ou moins, vous ne recevez plus de nouvelles courses.',
+          style: const TextStyle(
+              fontSize: 12, height: 1.35, color: MooviColors2.textGrey),
+        ),
+        if (w.mobileMoneyEnabled) ...[
+          const SizedBox(height: 12),
+          MobileMoneyRow(
+            phoneNumber: w.mobileMoneyPhone,
+            operatorCode: w.mobileMoneyOperator,
+            countryCode: w.countryCode ?? w.country?.iso3,
+            onSaved: () => _refresh(),
+          ),
+        ],
+        const SizedBox(height: 22),
+        const Row(children: [
+          Expanded(
+            child: MonoLabel('ACTIVITÉ & AVANTAGES',
+                size: 11.5, weight: FontWeight.w700, color: MooviColors2.ink),
+          ),
+          _OrangePill(label: 'Mois en cours'),
+        ]),
+        const SizedBox(height: 12),
+        IntrinsicHeight(
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Expanded(
+              child: _ActivityCard(
+                icon: Icons.local_taxi_rounded,
+                pill: 'Ce mois',
+                value: w.monthRides,
+                label: 'Courses effectuées',
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _ActivityCard(
+                icon: Icons.confirmation_number_outlined,
+                pill: "Aujourd'hui",
+                value: w.bonusRemaining,
+                label: "Courses bonus restantes (aujourd'hui)",
+                caption: w.bonusAmount != null
+                    ? 'Prime de ${w.money(w.bonusAmount!)} toutes les '
+                        '${w.bonusThreshold ?? 10} courses dans la journée'
+                        '${w.todayRides != null ? ' • ${w.todayRides} aujourd\'hui' : ''}'
+                    : null,
+              ),
+            ),
+          ]),
+        ),
+        const SizedBox(height: 18),
+        Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          const Expanded(
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Commission par course',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+              SizedBox(height: 2),
+              Text('Prélevée automatiquement sur chaque course terminée',
+                  style: TextStyle(fontSize: 12, color: MooviColors2.textGrey)),
+            ]),
+          ),
+          Text(formatRate(w.commissionRate),
+              style: const TextStyle(
+                  fontSize: 26,
+                  fontWeight: FontWeight.w700,
+                  color: MooviColors2.action)),
+        ]),
+        const SizedBox(height: 22),
+        Row(children: [
+          const Expanded(
+            child: MonoLabel('DERNIÈRES TRANSACTIONS',
+                size: 11.5, weight: FontWeight.w700, color: MooviColors2.ink),
+          ),
+          _OrangePill(label: 'Voir tout', onTap: _openHistory),
+        ]),
+        const SizedBox(height: 12),
+        if (entries.isEmpty)
+          const WalletEmptyCard(
+            title: 'Aucune opération pour le moment',
+            text: 'Vos recharges, commissions et bonus apparaîtront ici.',
+          )
+        else
+          for (final e in entries) ...[
+            WalletEntryTile(entry: e, dateInDetail: true),
+            const SizedBox(height: 10),
+          ],
+      ],
+    );
   }
 }
 
-// -----------------------------------------------------------------------------
-// Encart commission
-// -----------------------------------------------------------------------------
+class _GreyChip extends StatelessWidget {
+  const _GreyChip({required this.children});
+  final List<Widget> children;
 
-class _CommissionCard extends StatelessWidget {
-  const _CommissionCard({required this.rate});
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: MooviColors2.chipGrey,
+          borderRadius: BorderRadius.circular(24),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: children),
+      );
+}
 
-  /// Taux appliqué (0.05 = 5 %).
-  final double rate;
+class _OrangePill extends StatelessWidget {
+  const _OrangePill({required this.label, this.onTap});
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => Material(
+        color: MooviColors2.orange,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            child: MonoLabel(label,
+                size: 11, weight: FontWeight.w700, color: Colors.white),
+          ),
+        ),
+      );
+}
+
+class _ActivityCard extends StatelessWidget {
+  const _ActivityCard({
+    required this.icon,
+    required this.pill,
+    required this.value,
+    required this.label,
+    this.caption,
+  });
+
+  final IconData icon;
+  final String pill;
+  final int? value;
+  final String label;
+  final String? caption;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFFFFD3A6),
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.6)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
+    return WhiteCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
           Container(
-            width: 46,
-            height: 46,
+            width: 34,
+            height: 34,
             decoration: BoxDecoration(
-              color: const Color(0xFFFFC28A),
-              borderRadius: BorderRadius.circular(14),
+              color: MooviColors2.pill,
+              borderRadius: BorderRadius.circular(9),
             ),
-            child:
-                const Icon(Icons.info_rounded, color: MooviGradient.brownCard),
+            child: Icon(icon, color: Colors.white, size: 19),
           ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Commission plateforme : ${formatRate(rate)}',
-                  style: const TextStyle(
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w700,
-                    color: kWalletInk,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                const Text(
-                  'Prélevée automatiquement sur chaque course pour garantir le '
-                  'service MOOVI. Si votre solde passe sous 0 FCFA, vous êtes '
-                  'mis hors ligne jusqu\'à la recharge.',
-                  style:
-                      TextStyle(fontSize: 12, height: 1.4, color: kWalletInk),
-                ),
-              ],
+          const Spacer(),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+            decoration: BoxDecoration(
+              color: MooviColors2.pill,
+              borderRadius: BorderRadius.circular(20),
             ),
+            child: MonoLabel(pill,
+                size: 10, weight: FontWeight.w700, color: Colors.white),
           ),
+        ]),
+        const SizedBox(height: 10),
+        Text(value?.toString() ?? '–',
+            style: const TextStyle(
+                fontSize: 30,
+                fontWeight: FontWeight.w700,
+                color: MooviColors2.action)),
+        Text(label, style: const TextStyle(fontSize: 14, height: 1.25)),
+        if (caption != null) ...[
+          const SizedBox(height: 6),
+          Text(caption!,
+              style: const TextStyle(
+                  fontSize: 11.5, color: MooviColors2.textGrey)),
         ],
-      ),
+      ]),
     );
   }
 }

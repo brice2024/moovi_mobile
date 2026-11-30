@@ -3,21 +3,24 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:moovi/widgets/moovi_scaffold.dart';
 
 import '../services/api_client.dart';
 import '../services/driver_service.dart';
+import '../theme/moovi_tokens.dart';
+import '../widgets/moovi_scaffold.dart' show MooviBackButton;
+import 'test/driver_theme.dart';
 import 'test/offers_page.dart';
 
-const _ink = Color(0xFF3A2208);
-const _green = Color(0xFF1FA45B);
+const _green = MooviColors2.success;
 const _amber = Color(0xFFE07B00);
-const _salmon = Color(0xFFD9826B);
-const _red = Color(0xFFC62828);
+const _missing = Color(0xFFB2600A);
+const _red = MooviColors2.danger;
+const _peachCard = Color(0xFFFFE8D6);
+const _peachIcon = Color(0xFFFFD8B8);
 
 enum DocStatus { verified, pending, rejected, missing }
 
-/// Les 5 pièces du dossier chauffeur (maquettes 18-19), voiture et moto.
+/// Les 5 pièces du dossier chauffeur, voiture et moto.
 /// [key] = type de document de l'API (`/api/drivers/me/documents/<type>`).
 /// [legacyKeys] = anciens types (photos multiples) encore pris en compte pour
 /// l'affichage du statut si l'API les renvoie.
@@ -68,9 +71,15 @@ DocStatus _entryStatus(Object? entry) {
   }
 }
 
-/// Statut d'une pièce d'après `items` (`GET /api/drivers/me/documents`).
-/// Les statuts « verified » / « rejected » sont posés par le back-office.
-DocStatus _statusFor(DriverDoc doc, Map<String, dynamic> items) {
+/// `items` de `GET /api/drivers/me/documents` (ou d'un `documentsSummary`).
+Map<String, dynamic> driverDocItems(Map<String, dynamic>? data) {
+  final items = data?['items'];
+  return items is Map ? Map<String, dynamic>.from(items) : const {};
+}
+
+/// Statut d'une pièce d'après `items`. Les statuts « verified » / « rejected »
+/// sont posés par le back-office.
+DocStatus driverDocStatus(DriverDoc doc, Map<String, dynamic> items) {
   final current = _entryStatus(items[doc.key]);
   if (current != DocStatus.missing) return current;
 
@@ -98,10 +107,72 @@ String? _rejectionReason(DriverDoc doc, Map<String, dynamic> items) {
   return null;
 }
 
-/// Vérification chauffeur : envoi des 5 pièces puis soumission du dossier.
-/// Le statut global (`verificationStatus` : pending | approved | rejected)
-/// est décidé par l'équipe Moovi ; le mode chauffeur n'est accessible
-/// qu'une fois le dossier approuvé.
+/// Choix appareil photo / galerie puis sélection de l'image d'une pièce.
+/// Renvoie null si l'utilisateur annule (message affiché en cas d'erreur).
+Future<XFile?> pickDriverDocumentImage(BuildContext context) async {
+  final source = await showModalBottomSheet<ImageSource>(
+    context: context,
+    backgroundColor: Colors.white,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+    ),
+    builder: (ctx) => SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 40,
+              height: 4,
+              margin: const EdgeInsets.only(bottom: 12),
+              decoration: BoxDecoration(
+                color: Colors.black12,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_camera_rounded, color: MooviColors2.orange),
+              title: const Text('Prendre une photo'),
+              onTap: () => Navigator.pop(ctx, ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_rounded, color: MooviColors2.orange),
+              title: const Text('Choisir dans la galerie'),
+              onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+  if (source == null || !context.mounted) return null;
+  try {
+    return await ImagePicker().pickImage(source: source, imageQuality: 80, maxWidth: 1600);
+  } catch (e) {
+    debugPrint('Sélection image impossible : $e');
+    if (context.mounted) {
+      showDriverSnack(context, "Impossible d'accéder à l'appareil photo ou à la galerie.",
+          error: true);
+    }
+    return null;
+  }
+}
+
+/// Envoie une pièce (`POST /api/drivers/me/documents/<type>`). Réponse :
+/// `{document, documentsSummary, verificationStatus}`.
+Future<Map<String, dynamic>> uploadDriverDocument(DriverDoc doc, XFile file) async {
+  final name = file.name.toLowerCase();
+  final ext = name.contains('.') ? name.split('.').last : '';
+  final safeExt = const ['jpg', 'jpeg', 'png', 'webp'].contains(ext) ? ext : 'jpg';
+  return DriverService.instance
+      .uploadDocument(doc.key, await file.readAsBytes(), '${doc.key}.$safeExt');
+}
+
+/// Vérification chauffeur (maquettes 90 / 91) : envoi des 5 pièces puis
+/// soumission du dossier. Le statut global (`verificationStatus` : pending |
+/// approved | rejected) est décidé par l'équipe Moovi ; le mode chauffeur
+/// n'est accessible qu'une fois le dossier approuvé.
 class DriverVerificationPage extends StatefulWidget {
   const DriverVerificationPage({super.key});
 
@@ -110,7 +181,6 @@ class DriverVerificationPage extends StatefulWidget {
 }
 
 class _DriverVerificationPageState extends State<DriverVerificationPage> {
-  final _picker = ImagePicker();
   final Set<DriverDoc> _uploading = {};
 
   /// État du dossier (`GET /api/drivers/me/documents`), rechargé en temps
@@ -164,12 +234,7 @@ class _DriverVerificationPageState extends State<DriverVerificationPage> {
 
   void _snack(String msg, {bool error = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(
-        content: Text(msg),
-        backgroundColor: error ? _red : null,
-      ));
+    showDriverSnack(context, msg, error: error);
   }
 
   void _reload() {
@@ -181,82 +246,16 @@ class _DriverVerificationPageState extends State<DriverVerificationPage> {
   // Envoi d'une pièce
   // ---------------------------------------------------------------------------
 
-  Future<ImageSource?> _chooseSource() {
-    return showModalBottomSheet<ImageSource>(
-      context: context,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 40,
-                height: 4,
-                margin: const EdgeInsets.only(bottom: 12),
-                decoration: BoxDecoration(
-                  color: Colors.black12,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-              ListTile(
-                leading: const Icon(Icons.photo_camera_rounded,
-                    color: MooviGradient.end),
-                title: const Text('Prendre une photo'),
-                onTap: () => Navigator.pop(ctx, ImageSource.camera),
-              ),
-              ListTile(
-                leading: const Icon(Icons.photo_library_rounded,
-                    color: MooviGradient.end),
-                title: const Text('Choisir dans la galerie'),
-                onTap: () => Navigator.pop(ctx, ImageSource.gallery),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   Future<void> _upload(DriverDoc doc) async {
     if (_uploading.contains(doc)) return;
-
-    final source = await _chooseSource();
-    if (source == null || !mounted) return;
-
-    XFile? file;
-    try {
-      file = await _picker.pickImage(
-        source: source,
-        imageQuality: 80,
-        maxWidth: 1600,
-      );
-    } catch (e) {
-      debugPrint('Sélection image impossible : $e');
-      _snack("Impossible d'accéder à l'appareil photo ou à la galerie.",
-          error: true);
-      return;
-    }
+    final file = await pickDriverDocumentImage(context);
     if (file == null || !mounted) return;
 
     setState(() => _uploading.add(doc));
     try {
-      final name = file.name.toLowerCase();
-      final ext = name.contains('.') ? name.split('.').last : '';
-      final safeExt =
-          const ['jpg', 'jpeg', 'png', 'webp'].contains(ext) ? ext : 'jpg';
-      final result = await DriverService.instance.uploadDocument(
-        doc.key,
-        await file.readAsBytes(),
-        '${doc.key}.$safeExt',
-      );
+      final result = await uploadDriverDocument(doc, file);
       _snack('${doc.title} envoyé(e) pour vérification.');
-      // Réponse : {document, documentsSummary, verificationStatus}. Le serveur
-      // remet `submittedAt` à null : le dossier est à soumettre de nouveau.
+      // Le serveur remet `submittedAt` à null : dossier à soumettre de nouveau.
       final summary = result['documentsSummary'];
       if (summary is Map) {
         _applyDocuments({
@@ -295,12 +294,10 @@ class _DriverVerificationPageState extends State<DriverVerificationPage> {
         _snack(_incompleteMessage(e.details), error: true);
         if (mounted) _reload();
       } else {
-        _snack("Impossible d'envoyer le dossier : ${errorMessage(e)}",
-            error: true);
+        _snack("Impossible d'envoyer le dossier : ${errorMessage(e)}", error: true);
       }
     } catch (e) {
-      _snack("Impossible d'envoyer le dossier : ${errorMessage(e)}",
-          error: true);
+      _snack("Impossible d'envoyer le dossier : ${errorMessage(e)}", error: true);
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
@@ -310,10 +307,7 @@ class _DriverVerificationPageState extends State<DriverVerificationPage> {
   static String _incompleteMessage(Map<String, dynamic>? details) {
     List<String> titles(Object? types) => [
           for (final t in types is List ? types : const [])
-            DriverDoc.values
-                    .where((d) => d.key == t.toString())
-                    .firstOrNull
-                    ?.title ??
+            DriverDoc.values.where((d) => d.key == t.toString()).firstOrNull?.title ??
                 t.toString(),
         ];
     final missing = titles(details?['missing']);
@@ -336,11 +330,6 @@ class _DriverVerificationPageState extends State<DriverVerificationPage> {
   // UI
   // ---------------------------------------------------------------------------
 
-  static Map<String, dynamic> _itemsOf(Map<String, dynamic> data) {
-    final items = data['items'];
-    return items is Map ? Map<String, dynamic>.from(items) : const {};
-  }
-
   @override
   Widget build(BuildContext context) {
     final data = _documents;
@@ -356,17 +345,19 @@ class _DriverVerificationPageState extends State<DriverVerificationPage> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              const Icon(Icons.cloud_off_rounded, size: 40, color: MooviColors2.textGrey),
+              const SizedBox(height: 10),
               Text(
                 'Impossible de charger les documents.\n${errorMessage(error)}',
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.white),
+                style: MooviText.body,
               ),
               const SizedBox(height: 14),
               OutlinedButton(
                 onPressed: _reload,
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.white,
-                  side: const BorderSide(color: Colors.white),
+                  foregroundColor: MooviColors2.action,
+                  side: const BorderSide(color: MooviColors2.action),
                   shape: const StadiumBorder(),
                 ),
                 child: const Text('Réessayer'),
@@ -376,32 +367,34 @@ class _DriverVerificationPageState extends State<DriverVerificationPage> {
         ),
       );
     } else {
-      content = const Center(
-        child: CircularProgressIndicator(color: Colors.white),
-      );
+      content = const Center(child: CircularProgressIndicator(color: MooviColors2.action));
     }
 
     return Scaffold(
-      backgroundColor: MooviGradient.start,
-      body: MooviGradientBackground(
-        child: SafeArea(
-          child: Column(
-            children: [
-              const MooviHeader(title: 'Vérification Chauffeur'),
-              Expanded(child: content),
-            ],
-          ),
+      backgroundColor: Colors.white,
+      body: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Navigator.of(context).canPop()
+                    ? const MooviBackButton()
+                    : const SizedBox(height: 34),
+              ),
+            ),
+            Expanded(child: content),
+          ],
         ),
       ),
     );
   }
 
   Widget _buildBody(Map<String, dynamic> data) {
-    final items = _itemsOf(data);
+    final items = driverDocItems(data);
 
-    final statuses = {
-      for (final d in DriverDoc.values) d: _statusFor(d, items),
-    };
+    final statuses = {for (final d in DriverDoc.values) d: driverDocStatus(d, items)};
     final done = statuses.values
         .where((s) => s == DocStatus.verified || s == DocStatus.pending)
         .length;
@@ -425,28 +418,26 @@ class _DriverVerificationPageState extends State<DriverVerificationPage> {
       phase = _Phase.collecting;
     }
 
-    // Mise en page « vide » (maquette 18) tant qu'aucune pièce n'est envoyée.
+    // Mise en page « vide » (maquette 90) tant qu'aucune pièce n'est envoyée.
     final emptyLayout = done == 0 && !anyRejected;
 
     return Column(
       children: [
         Expanded(
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+            padding: const EdgeInsets.fromLTRB(24, 18, 24, 16),
             children: [
+              const Text('Vérification Chauffeur', style: MooviText.title),
+              const SizedBox(height: 6),
               Text(
                 approved
                     ? 'Votre compte chauffeur est activé. Bonne route !'
                     : 'Veuillez compléter les informations pour activer votre compte chauffeur',
-                style: TextStyle(
-                  fontSize: 15,
-                  height: 1.45,
-                  color: Colors.white.withValues(alpha: 0.92),
-                ),
+                style: MooviText.body.copyWith(fontSize: 16, height: 1.45),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 18),
               _ProgressCard(done: done, total: total, phase: phase),
-              const SizedBox(height: 16),
+              const SizedBox(height: 18),
               for (final doc in DriverDoc.values) ...[
                 _DocCard(
                   doc: doc,
@@ -462,21 +453,27 @@ class _DriverVerificationPageState extends State<DriverVerificationPage> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
+          padding: const EdgeInsets.fromLTRB(24, 4, 24, 16),
           child: switch (phase) {
-            _Phase.approved => _BottomButton(
+            _Phase.approved => OrangeButton(
                 label: 'Accéder au mode chauffeur',
-                icon: Icons.arrow_forward_rounded,
+                trailingIcon: Icons.arrow_forward_rounded,
+                color: MooviColors2.action,
+                height: 60,
                 onPressed: _openDriverMode,
               ),
-            _Phase.submitted => const _BottomButton(
+            _Phase.submitted => const OrangeButton(
                 label: 'En cours de validation · sous 24h',
                 icon: Icons.hourglass_top_rounded,
+                color: MooviColors2.action,
+                height: 60,
                 onPressed: null,
               ),
-            _ => _BottomButton(
+            _ => OrangeButton(
                 label: 'Soumettre pour validation',
-                icon: Icons.send_rounded,
+                trailingIcon: Icons.send_rounded,
+                color: MooviColors2.action,
+                height: 60,
                 loading: _submitting,
                 onPressed: complete ? _submit : null,
               ),
@@ -494,11 +491,7 @@ enum _Phase { collecting, submitted, approved, rejected }
 // -----------------------------------------------------------------------------
 
 class _ProgressCard extends StatelessWidget {
-  const _ProgressCard({
-    required this.done,
-    required this.total,
-    required this.phase,
-  });
+  const _ProgressCard({required this.done, required this.total, required this.phase});
 
   final int done;
   final int total;
@@ -508,8 +501,7 @@ class _ProgressCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final ratio = total == 0 ? 0.0 : done / total;
 
-    final (IconData chipIcon, String chipText, Color chipBg, Color chipFg) =
-        switch (phase) {
+    final (IconData chipIcon, String chipText, Color chipBg, Color chipFg) = switch (phase) {
       _Phase.approved => (
           Icons.verified_rounded,
           'Compte chauffeur validé',
@@ -519,19 +511,19 @@ class _ProgressCard extends StatelessWidget {
       _Phase.submitted => (
           Icons.hourglass_top_rounded,
           'En cours de validation · sous 24h',
-          const Color(0xFFFFE28A),
+          MooviColors2.yellowChip,
           const Color(0xFF5C4A00)
         ),
       _Phase.rejected => (
           Icons.error_rounded,
           'Pièces refusées : renvoyez-les',
-          const Color(0xFFFFD9D6),
+          MooviColors2.dangerSoft,
           _red
         ),
       _Phase.collecting => (
-          Icons.check_circle_rounded,
+          Icons.verified_rounded,
           'Validation sous 24h',
-          const Color(0xFFFFE28A),
+          MooviColors2.yellowChip,
           const Color(0xFF5C4A00)
         ),
     };
@@ -540,7 +532,7 @@ class _ProgressCard extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: MooviGradient.card,
+        color: _peachCard,
         borderRadius: BorderRadius.circular(26),
       ),
       child: Column(
@@ -552,25 +544,24 @@ class _ProgressCard extends StatelessWidget {
                 child: Text(
                   '$done/$total documents complétés',
                   style: const TextStyle(
-                    fontSize: 16,
+                    fontSize: 16.5,
                     fontWeight: FontWeight.w600,
-                    color: _ink,
+                    color: MooviColors2.brown,
                   ),
                 ),
               ),
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFFFD4AE),
+                  color: _peachIcon,
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Text(
                   '${(ratio * 100).round()}%',
                   style: const TextStyle(
-                    fontSize: 12,
+                    fontSize: 12.5,
                     fontWeight: FontWeight.w700,
-                    color: MooviGradient.brownCard,
+                    color: MooviColors2.brown,
                   ),
                 ),
               ),
@@ -581,7 +572,7 @@ class _ProgressCard extends StatelessWidget {
             builder: (context, c) => Container(
               height: 10,
               decoration: BoxDecoration(
-                color: const Color(0xFFFFD4AE),
+                color: Colors.white,
                 borderRadius: BorderRadius.circular(6),
               ),
               alignment: Alignment.centerLeft,
@@ -589,9 +580,7 @@ class _ProgressCard extends StatelessWidget {
                 duration: const Duration(milliseconds: 300),
                 width: c.maxWidth * ratio,
                 decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [MooviGradient.brownCard, MooviGradient.start],
-                  ),
+                  color: MooviColors2.action,
                   borderRadius: BorderRadius.circular(6),
                 ),
               ),
@@ -599,7 +588,7 @@ class _ProgressCard extends StatelessWidget {
           ),
           const SizedBox(height: 14),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
             decoration: BoxDecoration(
               color: chipBg,
               borderRadius: BorderRadius.circular(20),
@@ -610,14 +599,9 @@ class _ProgressCard extends StatelessWidget {
                 Icon(chipIcon, size: 15, color: chipFg),
                 const SizedBox(width: 6),
                 Flexible(
-                  child: Text(
-                    chipText,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: chipFg,
-                    ),
-                  ),
+                  child: Text(chipText,
+                      style: TextStyle(
+                          fontSize: 12, fontWeight: FontWeight.w600, color: chipFg)),
                 ),
               ],
             ),
@@ -646,7 +630,7 @@ class _DocCard extends StatelessWidget {
   final DocStatus status;
   final String? reason;
 
-  /// true = disposition de la maquette 18 (bouton pleine largeur sous le titre).
+  /// true = disposition de la maquette 90 (bouton pleine largeur sous le titre).
   final bool expanded;
   final bool uploading;
   final VoidCallback onPressed;
@@ -661,20 +645,17 @@ class _DocCard extends StatelessWidget {
         Text(
           doc.title,
           style: const TextStyle(
-            fontSize: 16,
+            fontSize: 17,
             height: 1.25,
             fontWeight: FontWeight.w600,
-            color: _ink,
+            color: MooviColors2.ink,
           ),
         ),
         const SizedBox(height: 4),
         _StatusLabel(status: status),
         if (reason != null && status == DocStatus.rejected) ...[
           const SizedBox(height: 4),
-          Text(
-            reason!,
-            style: const TextStyle(fontSize: 12, height: 1.3, color: _red),
-          ),
+          Text(reason!, style: const TextStyle(fontSize: 12, height: 1.3, color: _red)),
         ],
       ],
     );
@@ -683,17 +664,18 @@ class _DocCard extends StatelessWidget {
       width: 46,
       height: 46,
       decoration: BoxDecoration(
-        color: sent ? Colors.white : MooviGradient.card,
+        color: sent ? Colors.white : _peachIcon,
         borderRadius: BorderRadius.circular(14),
       ),
-      child: Icon(doc.icon, size: 24, color: _ink),
+      child: Icon(doc.icon,
+          size: 24, color: sent ? MooviColors2.action : MooviColors2.brown),
     );
 
     if (expanded) {
       return Container(
         padding: const EdgeInsets.all(18),
         decoration: BoxDecoration(
-          color: Colors.white,
+          color: _peachCard,
           borderRadius: BorderRadius.circular(26),
           border: status == DocStatus.rejected
               ? Border.all(color: _red.withValues(alpha: 0.5), width: 1.5)
@@ -709,10 +691,10 @@ class _DocCard extends StatelessWidget {
                 Expanded(child: title),
                 const SizedBox(width: 8),
                 Container(
-                  width: 38,
-                  height: 38,
+                  width: 40,
+                  height: 40,
                   decoration: BoxDecoration(
-                    color: MooviGradient.end,
+                    color: MooviColors2.action,
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Icon(doc.actionIcon, color: Colors.white, size: 22),
@@ -722,24 +704,20 @@ class _DocCard extends StatelessWidget {
             const SizedBox(height: 14),
             SizedBox(
               width: double.infinity,
-              height: 46,
+              height: 48,
               child: TextButton(
                 onPressed: uploading ? null : onPressed,
                 style: TextButton.styleFrom(
-                  backgroundColor: MooviGradient.card,
-                  disabledBackgroundColor: MooviGradient.card,
-                  foregroundColor: _ink,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
+                  backgroundColor: Colors.white,
+                  disabledBackgroundColor: Colors.white,
+                  foregroundColor: MooviColors2.action,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                 ),
                 child: _ButtonContent(
-                  label: status == DocStatus.rejected
-                      ? 'Renvoyer le document'
-                      : doc.actionLabel,
+                  label: status == DocStatus.rejected ? 'Renvoyer le document' : doc.actionLabel,
                   uploading: uploading,
-                  color: _ink,
-                  fontSize: 14,
+                  color: MooviColors2.action,
+                  fontSize: 15,
                 ),
               ),
             ),
@@ -748,30 +726,30 @@ class _DocCard extends StatelessWidget {
       );
     }
 
-    // Disposition compacte (maquette 19)
+    // Disposition compacte (maquette 91)
     final verified = status == DocStatus.verified;
     final missing = status == DocStatus.missing;
 
     final Color bg;
     final Color fg;
     if (verified) {
-      bg = Colors.white.withValues(alpha: 0.5);
-      fg = _ink.withValues(alpha: 0.35);
+      bg = Colors.white.withValues(alpha: 0.55);
+      fg = MooviColors2.brown.withValues(alpha: 0.45);
     } else if (missing) {
-      bg = MooviGradient.end;
+      bg = const Color(0xFFFF8A00);
       fg = Colors.white;
     } else {
       bg = Colors.white;
-      fg = _ink;
+      fg = MooviColors2.ink;
     }
 
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: missing ? Colors.white : MooviGradient.card,
+        color: missing ? Colors.white : _peachCard,
         borderRadius: BorderRadius.circular(26),
         border: status == DocStatus.pending
-            ? Border.all(color: const Color(0xFFFFD4AE), width: 1.5)
+            ? Border.all(color: _peachIcon, width: 1.5)
             : null,
       ),
       child: Row(
@@ -781,7 +759,7 @@ class _DocCard extends StatelessWidget {
           Expanded(child: title),
           const SizedBox(width: 10),
           SizedBox(
-            width: 124,
+            width: 128,
             height: 48,
             child: TextButton(
               // Une pièce vérifiée ne peut plus être remplacée.
@@ -790,16 +768,16 @@ class _DocCard extends StatelessWidget {
                 backgroundColor: bg,
                 disabledBackgroundColor: bg,
                 foregroundColor: fg,
+                elevation: missing ? 3 : 0,
+                shadowColor: const Color(0x55FF8A00),
                 padding: const EdgeInsets.symmetric(horizontal: 8),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
               ),
               child: _ButtonContent(
                 label: doc.actionLabel,
                 uploading: uploading,
                 color: fg,
-                fontSize: 12.5,
+                fontSize: 13,
               ),
             ),
           ),
@@ -835,10 +813,7 @@ class _ButtonContent extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           Text('Envoi…',
-              style: TextStyle(
-                  fontSize: fontSize,
-                  fontWeight: FontWeight.w600,
-                  color: color)),
+              style: TextStyle(fontSize: fontSize, fontWeight: FontWeight.w600, color: color)),
         ],
       );
     }
@@ -861,25 +836,23 @@ class _StatusLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (IconData? icon, Color color, String label) = switch (status) {
+    final (IconData icon, Color color, String label) = switch (status) {
       DocStatus.verified => (Icons.check_circle_rounded, _green, 'VÉRIFIÉ'),
       DocStatus.pending => (Icons.schedule_rounded, _amber, 'EN ATTENTE'),
       DocStatus.rejected => (Icons.error_rounded, _red, 'REFUSÉ'),
-      DocStatus.missing => (null, _salmon, 'NON TÉLÉCHARGÉ'),
+      DocStatus.missing => (Icons.radio_button_checked_rounded, _missing, 'NON TÉLÉCHARGÉ'),
     };
 
     return Row(
       children: [
-        if (icon != null) ...[
-          Icon(icon, size: 13, color: color),
-          const SizedBox(width: 4),
-        ],
+        Icon(icon, size: 13, color: color),
+        const SizedBox(width: 4),
         Flexible(
           child: Text(
             label,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: 11,
+              fontSize: 11.5,
               letterSpacing: 0.4,
               fontWeight: FontWeight.w700,
               color: color,
@@ -887,70 +860,6 @@ class _StatusLabel extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-// -----------------------------------------------------------------------------
-// Bouton du bas
-// -----------------------------------------------------------------------------
-
-class _BottomButton extends StatelessWidget {
-  const _BottomButton({
-    required this.label,
-    required this.icon,
-    required this.onPressed,
-    this.loading = false,
-  });
-
-  final String label;
-  final IconData icon;
-  final VoidCallback? onPressed;
-  final bool loading;
-
-  @override
-  Widget build(BuildContext context) {
-    final enabled = onPressed != null && !loading;
-    final fg =
-        enabled ? MooviGradient.end : Colors.white.withValues(alpha: 0.75);
-
-    return SizedBox(
-      width: double.infinity,
-      height: 62,
-      child: ElevatedButton(
-        onPressed: enabled ? onPressed : null,
-        style: ElevatedButton.styleFrom(
-          backgroundColor: Colors.white,
-          disabledBackgroundColor: Colors.white.withValues(alpha: 0.35),
-          foregroundColor: fg,
-          disabledForegroundColor: fg,
-          elevation: enabled ? 6 : 0,
-          shadowColor: Colors.black26,
-          shape: const StadiumBorder(),
-        ),
-        child: loading
-            ? const SizedBox(
-                width: 22,
-                height: 22,
-                child: CircularProgressIndicator(
-                    strokeWidth: 2.5, color: MooviGradient.end),
-              )
-            : Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Flexible(
-                    child: Text(
-                      label,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          fontSize: 17, fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Icon(icon, size: 22),
-                ],
-              ),
-      ),
     );
   }
 }

@@ -5,11 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../services/auth.dart';
 import '../../services/api_client.dart';
-import '../../theme/app_colors.dart';
+import '../../theme/moovi_tokens.dart';
 import 'profile_avatar.dart';
 import 'user_profile.dart';
-
-const _monoFont = 'monospace';
 
 class EditProfilePage extends StatefulWidget {
   const EditProfilePage({super.key, required this.profile});
@@ -81,13 +79,13 @@ class _EditProfilePageState extends State<EditProfilePage> {
               ),
               ListTile(
                 leading: const Icon(Icons.photo_camera_rounded,
-                    color: AppColors.primary),
+                    color: MooviColors2.action),
                 title: const Text('Prendre une photo'),
                 onTap: () => Navigator.pop(context, 'camera'),
               ),
               ListTile(
                 leading: const Icon(Icons.photo_library_rounded,
-                    color: AppColors.primary),
+                    color: MooviColors2.action),
                 title: const Text('Choisir dans la galerie'),
                 onTap: () => Navigator.pop(context, 'gallery'),
               ),
@@ -231,7 +229,7 @@ class _EditProfilePageState extends State<EditProfilePage> {
               child: Row(
                 children: [
                   Material(
-                    color: AppColors.cream.withValues(alpha: 0.6),
+                    color: MooviColors2.peach,
                     shape: const CircleBorder(),
                     child: InkWell(
                       customBorder: const CircleBorder(),
@@ -240,19 +238,12 @@ class _EditProfilePageState extends State<EditProfilePage> {
                         width: 42,
                         height: 42,
                         child: Icon(Icons.arrow_back_rounded,
-                            color: AppColors.primary),
+                            color: MooviColors2.action),
                       ),
                     ),
                   ),
                   const SizedBox(width: 14),
-                  const Text(
-                    'Modifier mon profil',
-                    style: TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w800,
-                      color: AppColors.background,
-                    ),
-                  ),
+                  const Text('Modifier mon profil', style: MooviText.title),
                 ],
               ),
             ),
@@ -278,7 +269,7 @@ class _EditProfilePageState extends State<EditProfilePage> {
                         child: const Text(
                           'Changer la photo',
                           style: TextStyle(
-                            color: AppColors.primary,
+                            color: MooviColors2.action,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -362,12 +353,10 @@ class _LabeledField extends StatelessWidget {
         children: [
           Text(
             label,
-            style: const TextStyle(
-              fontFamily: _monoFont,
-              fontSize: 10,
+            style: MooviText.mono(
+              fontSize: 10.5,
               fontWeight: FontWeight.w700,
-              color: AppColors.darkBrown,
-              letterSpacing: 0.3,
+              color: MooviColors2.brown,
             ),
           ),
           const SizedBox(height: 8),
@@ -389,17 +378,17 @@ class _LabeledField extends StatelessWidget {
               validator: validator,
               textCapitalization: textCapitalization,
               textInputAction: textInputAction,
-              style: const TextStyle(fontSize: 16, color: AppColors.background),
+              style: const TextStyle(fontSize: 16, color: MooviColors2.ink),
               decoration: InputDecoration(
                 hintText: hint,
-                hintStyle: const TextStyle(fontSize: 16, color: AppColors.grey),
+                hintStyle: const TextStyle(fontSize: 16, color: MooviColors2.textGrey),
                 filled: true,
                 fillColor: Colors.white,
                 contentPadding:
                     const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
                 border: border(null),
                 enabledBorder: border(null),
-                focusedBorder: border(AppColors.primary),
+                focusedBorder: border(MooviColors2.action),
                 errorBorder: border(Colors.red, 1),
                 focusedErrorBorder: border(Colors.red),
               ),
@@ -428,8 +417,8 @@ class _SaveButton extends StatelessWidget {
       child: ElevatedButton(
         onPressed: loading ? null : onPressed,
         style: ElevatedButton.styleFrom(
-          backgroundColor: AppColors.primary,
-          disabledBackgroundColor: AppColors.primary.withValues(alpha: 0.7),
+          backgroundColor: MooviColors2.action,
+          disabledBackgroundColor: MooviColors2.action.withValues(alpha: 0.7),
           foregroundColor: Colors.white,
           elevation: 0,
           shape: RoundedRectangleBorder(

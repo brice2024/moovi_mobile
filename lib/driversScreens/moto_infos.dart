@@ -3,8 +3,8 @@ import 'package:flutter/material.dart';
 
 import 'car_infos.dart';
 
-/// Informations de la moto (`POST /api/drivers/register`, vehicleType moto).
-/// Les pièces justificatives sont envoyées sur l'écran « Vérification Chauffeur ».
+/// Informations de la moto (maquette 108, `POST /api/drivers/register`,
+/// vehicleType moto). Les pièces sont suivies sur « Vérification Chauffeur ».
 class Motoinfos extends StatelessWidget {
   const Motoinfos({super.key});
 
@@ -12,12 +12,11 @@ class Motoinfos extends StatelessWidget {
   Widget build(BuildContext context) {
     return const VehicleInfoForm(
       vehicleType: 'moto',
-      title: 'Votre moto',
-      subtitle:
-          'Renseignez les informations de votre moto pour commencer à rouler.',
-      icon: Icons.two_wheeler_rounded,
+      title: 'Informations de la moto',
       brandHint: 'Ex : Yamaha',
-      modelHint: 'Ex : MT-07',
+      modelHint: 'Ex : Crypton',
+      colorHint: 'Ex : Noir',
+      plateHint: 'Ex : 1234-AB-01',
     );
   }
 }

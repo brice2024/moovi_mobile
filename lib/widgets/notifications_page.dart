@@ -1,13 +1,14 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:moovi/widgets/moovi_scaffold.dart';
+import 'package:moovi/widgets/moovi_scaffold.dart' show MooviHeader;
 
 import '../driversScreens/driver_docs_verification_page.dart';
 import '../driversScreens/wallet/driver_wallet_page.dart';
 import '../services/api_client.dart';
 import '../services/messaging_service.dart';
+import '../theme/moovi_tokens.dart';
 
-const _ink = Color(0xFF3A2208);
+const _ink = MooviColors2.ink;
 
 /// Notifications de l'utilisateur (`GET /api/notifications`), mises à jour
 /// en temps réel (`notification:new`).
@@ -31,6 +32,8 @@ class _NotificationsPageState extends State<NotificationsPage> {
       case 'ride_paid':
       case 'wallet_recharged':
       case 'wallet_adjustment':
+      case 'wallet_low':
+      case 'wallet_blocked':
         return Icons.account_balance_wallet_rounded;
       case 'document_reviewed':
       case 'driver_verification':
@@ -64,7 +67,11 @@ class _NotificationsPageState extends State<NotificationsPage> {
       'document_reviewed' ||
       'driver_verification' =>
         const DriverVerificationPage(),
-      'wallet_recharged' || 'wallet_adjustment' => const DriverWalletPage(),
+      'wallet_recharged' ||
+      'wallet_adjustment' ||
+      'wallet_low' ||
+      'wallet_blocked' =>
+        const DriverWalletPage(),
       _ => null,
     };
     if (page != null && mounted) {
@@ -87,68 +94,67 @@ class _NotificationsPageState extends State<NotificationsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: MooviGradient.start,
-      body: MooviGradientBackground(
-        child: SafeArea(
-          child: Column(
-            children: [
-              MooviHeader(
-                title: 'Notifications',
-                trailing: TextButton(
-                  onPressed: _markAll,
-                  style: TextButton.styleFrom(foregroundColor: Colors.white),
-                  child: const Text('Tout lire',
-                      style: TextStyle(fontWeight: FontWeight.w600)),
-                ),
+      backgroundColor: Colors.white,
+      body: SafeArea(
+        child: Column(
+          children: [
+            MooviHeader(
+              title: 'Notifications',
+              trailing: TextButton(
+                onPressed: _markAll,
+                style:
+                    TextButton.styleFrom(foregroundColor: MooviColors2.action),
+                child: const Text('Tout lire',
+                    style: TextStyle(fontWeight: FontWeight.w600)),
               ),
-              Expanded(
-                child: StreamBuilder<List<Map<String, dynamic>>>(
-                  stream: _stream,
-                  builder: (context, snap) {
-                    if (snap.hasError && !snap.hasData) {
-                      return _Message(
-                        icon: Icons.cloud_off_rounded,
-                        text: errorMessage(snap.error!),
-                        onRetry: () => setState(() => _stream =
-                            MessagingService.instance.notificationsStream()),
-                      );
-                    }
-                    if (!snap.hasData) {
-                      return const Center(
-                          child:
-                              CircularProgressIndicator(color: Colors.white));
-                    }
-                    final items = snap.data!;
-                    if (items.isEmpty) {
-                      return const _Message(
-                        icon: Icons.notifications_off_rounded,
-                        text: 'Aucune notification',
-                      );
-                    }
-                    return ListView.separated(
-                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
-                      itemCount: items.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 10),
-                      itemBuilder: (context, i) {
-                        final n = items[i];
-                        final unread = n['isRead'] != true &&
-                            !_readLocally.contains('*') &&
-                            !_readLocally.contains(n['id']?.toString());
-                        return _NotificationCard(
-                          icon: _icon(n['type']?.toString()),
-                          title: n['title']?.toString() ?? '',
-                          body: n['body']?.toString() ?? '',
-                          when: _when(n['createdAt']),
-                          unread: unread,
-                          onTap: () => _open(n),
-                        );
-                      },
+            ),
+            Expanded(
+              child: StreamBuilder<List<Map<String, dynamic>>>(
+                stream: _stream,
+                builder: (context, snap) {
+                  if (snap.hasError && !snap.hasData) {
+                    return _Message(
+                      icon: Icons.cloud_off_rounded,
+                      text: errorMessage(snap.error!),
+                      onRetry: () => setState(() => _stream =
+                          MessagingService.instance.notificationsStream()),
                     );
-                  },
-                ),
+                  }
+                  if (!snap.hasData) {
+                    return const Center(
+                        child: CircularProgressIndicator(
+                            color: MooviColors2.action));
+                  }
+                  final items = snap.data!;
+                  if (items.isEmpty) {
+                    return const _Message(
+                      icon: Icons.notifications_off_rounded,
+                      text: 'Aucune notification',
+                    );
+                  }
+                  return ListView.separated(
+                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+                    itemCount: items.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 10),
+                    itemBuilder: (context, i) {
+                      final n = items[i];
+                      final unread = n['isRead'] != true &&
+                          !_readLocally.contains('*') &&
+                          !_readLocally.contains(n['id']?.toString());
+                      return _NotificationCard(
+                        icon: _icon(n['type']?.toString()),
+                        title: n['title']?.toString() ?? '',
+                        body: n['body']?.toString() ?? '',
+                        when: _when(n['createdAt']),
+                        unread: unread,
+                        onTap: () => _open(n),
+                      );
+                    },
+                  );
+                },
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -175,8 +181,13 @@ class _NotificationCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: unread ? Colors.white : MooviGradient.cardStrong,
-      borderRadius: BorderRadius.circular(20),
+      color: unread ? Colors.white : const Color(0xFFF8F9FA),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(
+          color: unread ? MooviColors2.peachStrong : MooviColors2.border,
+        ),
+      ),
       child: InkWell(
         borderRadius: BorderRadius.circular(20),
         onTap: onTap,
@@ -189,10 +200,10 @@ class _NotificationCard extends StatelessWidget {
                 width: 42,
                 height: 42,
                 decoration: BoxDecoration(
-                  color: MooviGradient.card,
+                  color: MooviColors2.peach,
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(icon, size: 21, color: _ink),
+                child: Icon(icon, size: 21, color: MooviColors2.brown),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -218,7 +229,7 @@ class _NotificationCard extends StatelessWidget {
                             height: 8,
                             margin: const EdgeInsets.only(left: 6),
                             decoration: const BoxDecoration(
-                              color: MooviGradient.end,
+                              color: MooviColors2.action,
                               shape: BoxShape.circle,
                             ),
                           ),
@@ -270,15 +281,22 @@ class _Message extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 44, color: Colors.white),
-            const SizedBox(height: 12),
+            Container(
+              width: 72,
+              height: 72,
+              decoration: const BoxDecoration(
+                  color: MooviColors2.peach, shape: BoxShape.circle),
+              child: Icon(icon, size: 34, color: MooviColors2.action),
+            ),
+            const SizedBox(height: 14),
             Text(text,
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.white, fontSize: 15)),
+                style: const TextStyle(color: _ink, fontSize: 15)),
             if (onRetry != null)
               TextButton(
                 onPressed: onRetry,
-                style: TextButton.styleFrom(foregroundColor: Colors.white),
+                style:
+                    TextButton.styleFrom(foregroundColor: MooviColors2.action),
                 child: const Text('Réessayer'),
               ),
           ],
@@ -302,6 +320,7 @@ class NotificationBell extends StatelessWidget {
         onPressed: () => Navigator.push(context,
             MaterialPageRoute(builder: (_) => const NotificationsPage())),
         icon: Badge(
+          backgroundColor: MooviColors2.action,
           isLabelVisible: count > 0,
           label: Text(count > 99 ? '99+' : '$count'),
           child: Icon(Icons.notifications_none, color: color),

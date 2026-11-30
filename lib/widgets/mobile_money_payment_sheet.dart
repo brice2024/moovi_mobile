@@ -1,8 +1,12 @@
 import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import '../services/session.dart';
+import 'package:flutter/services.dart';
+
+import '../services/pawapay_service.dart';
 import '../services/ride_payment_service.dart';
+import '../services/session.dart';
+import '../theme/moovi_countries.dart';
 
 /// Couleurs du parcours course (maquettes 11 à 16).
 const _accent = Color(0xFFFF8A00);
@@ -10,20 +14,48 @@ const _ink = Color(0xFF452800);
 const _inkSoft = Color(0xFF8C4A00);
 const _cream = Color(0xFFFFE9D6);
 
-enum PaymentMethodType {
-  airtelMoney,
-  moovMoney,
-  cash,
+/// Pays Mobile Money où régler une course : pays de la course (`country`),
+/// sinon le seul pays Moovi de sa monnaie (ex. XAF → Gabon), sinon le pays
+/// du numéro de l'utilisateur s'il règle dans la même monnaie.
+///
+/// Null quand le pays n'a pas de Mobile Money (Maroc), quand l'API / PawaPay
+/// ne le proposent pas ou quand sa monnaie n'est pas celle de la course
+/// (l'API refuserait le paiement).
+PawaPayCountry? rideMobileMoneyCountry({String? countryCode, String? currency}) {
+  final code = (currency ?? '').trim().toUpperCase();
+  var moovi = countryForCode(countryCode);
+  if (moovi == null && code.isNotEmpty) {
+    final sameCurrency =
+        kMooviCountries.where((c) => c.currency == code).toList();
+    if (sameCurrency.length == 1) moovi = sameCurrency.first;
+  }
+  if (moovi == null) {
+    final mine = countryForPhone(AppSession.instance.currentUser?.phoneNumber);
+    if (mine != null && (code.isEmpty || mine.currency == code)) moovi = mine;
+  }
+  if (moovi == null || !moovi.mobileMoney) return null;
+  final country = PawaPayService.countryFor(moovi.iso3);
+  if (country == null || country.operators.isEmpty) return null;
+  if (code.isNotEmpty && country.currency.toUpperCase() != code) return null;
+  return country;
 }
 
-/// Feuille de règlement d'une course : Airtel Money / Moov Money (PawaPay),
-/// et espèces si [allowCash]. Renvoie true quand le paiement est confirmé.
+/// Feuille de règlement d'une course par Mobile Money (PawaPay via l'API),
+/// dans le pays de la course : opérateurs de ce pays
+/// (`GET /api/payments/mobile-money/countries`), indicatif et monnaie de la
+/// course. Espèces en plus si [allowCash]. Renvoie true quand le paiement est
+/// confirmé.
+///
+/// [countryCode] : champ `country` de la course (ISO alpha-3) ;
+/// [currency] : champ `currency` de la course (XOF, XAF…).
 Future<bool?> showMobileMoneyPaymentSheet({
   required BuildContext context,
   required String rideId,
   required int amount,
   required String departureAddress,
   required String destinationAddress,
+  String? countryCode,
+  String? currency,
   String? defaultPhone,
   bool allowCash = true,
 }) {
@@ -37,6 +69,8 @@ Future<bool?> showMobileMoneyPaymentSheet({
       amount: amount,
       departureAddress: departureAddress,
       destinationAddress: destinationAddress,
+      countryCode: countryCode,
+      currency: currency,
       defaultPhone: defaultPhone,
       allowCash: allowCash,
     ),
@@ -48,6 +82,13 @@ class MobileMoneyPaymentSheet extends StatefulWidget {
   final int amount;
   final String departureAddress;
   final String destinationAddress;
+
+  /// Pays de la course (ISO alpha-3, ex. TGO) ; déduit sinon de la monnaie
+  /// ou du numéro de l'utilisateur.
+  final String? countryCode;
+
+  /// Monnaie de la course (XOF, XAF…).
+  final String? currency;
   final String? defaultPhone;
 
   /// Propose aussi le règlement en espèces.
@@ -59,6 +100,8 @@ class MobileMoneyPaymentSheet extends StatefulWidget {
     required this.amount,
     required this.departureAddress,
     required this.destinationAddress,
+    this.countryCode,
+    this.currency,
     this.defaultPhone,
     this.allowCash = true,
   });
@@ -68,10 +111,21 @@ class MobileMoneyPaymentSheet extends StatefulWidget {
 }
 
 class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
-  PaymentMethodType _selectedMethod = PaymentMethodType.airtelMoney;
-  late final TextEditingController _phoneController;
+  final _phoneController = TextEditingController();
+
+  /// Pays Mobile Money de la course (null : indisponible, ex. Maroc).
+  PawaPayCountry? _country;
+  PawaPayOperator? _operator;
+
+  /// Opérateur choisi par le passager : la saisie du numéro ne le remplace
+  /// plus (la détection d'après le préfixe ne fait que présélectionner).
+  bool _operatorPicked = false;
+
+  /// Espèces choisies (si [MobileMoneyPaymentSheet.allowCash]).
+  bool _cash = false;
 
   // États du flux de paiement
+  bool _loadingConfig = true;
   bool _isLoading = false;
   bool _isPolling = false;
   String? _transactionId;
@@ -81,19 +135,13 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
 
   StreamSubscription<RidePaymentStatus>? _pollingSubscription;
 
+  String? get _currency => widget.currency ?? _country?.currency;
+  String _money(num amount) => formatMoney(amount, currency: _currency);
+
   @override
   void initState() {
     super.initState();
-    // Numéro par défaut ou utilisateur connecté
-    final userPhone = widget.defaultPhone ?? AppSession.instance.currentUser?.phoneNumber ?? '';
-    final initial = userPhone.startsWith('+241')
-        ? '0${userPhone.substring(4).replaceAll(' ', '').replaceFirst(RegExp(r'^0'), '')}'
-        : userPhone.replaceAll(' ', '');
-    _phoneController = TextEditingController(text: initial);
-    // Opérateur proposé d'après le numéro : 06… Moov, sinon Airtel.
-    if (initial.replaceFirst(RegExp(r'^0'), '').startsWith('6')) {
-      _selectedMethod = PaymentMethodType.moovMoney;
-    }
+    _init();
   }
 
   @override
@@ -103,28 +151,45 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
     super.dispose();
   }
 
-  /// Code opérateur PawaPay.
-  String get _operatorCode {
-    switch (_selectedMethod) {
-      case PaymentMethodType.airtelMoney:
-        return 'AIRTEL_GAB';
-      case PaymentMethodType.moovMoney:
-        return 'MOOV_GAB';
-      case PaymentMethodType.cash:
-        return 'CASH';
-    }
+  /// Opérateurs acceptés par l'API pour régler une course, puis pays de la
+  /// course et numéro proposé (celui de l'utilisateur s'il est de ce pays).
+  Future<void> _init() async {
+    await PawaPayService.instance.loadConfiguration(ridePayment: true);
+    if (!mounted) return;
+    final country = rideMobileMoneyCountry(
+        countryCode: widget.countryCode, currency: widget.currency);
+    final userPhone =
+        widget.defaultPhone ?? AppSession.instance.currentUser?.phoneNumber ?? '';
+    setState(() {
+      _loadingConfig = false;
+      _country = country;
+      if (country == null) {
+        _cash = widget.allowCash;
+        return;
+      }
+      if (userPhone.isNotEmpty &&
+          countryForPhone(userPhone)?.iso3 == country.code) {
+        _phoneController.text = PawaPayService.localDigits(userPhone, country);
+      }
+      _operator = PawaPayService.detectOperator(country, _phoneController.text) ??
+          country.operators.firstOrNull;
+    });
   }
 
-  String get _providerLabel {
-    switch (_selectedMethod) {
-      case PaymentMethodType.airtelMoney:
-        return 'Airtel Money Gabon';
-      case PaymentMethodType.moovMoney:
-        return 'Moov Money Gabon';
-      case PaymentMethodType.cash:
-        return 'Paiement en Espèces';
-    }
+  void _onPhoneChanged(String value) {
+    final country = _country;
+    setState(() {
+      _errorMessage = null;
+      if (country != null && !_operatorPicked) {
+        _operator = PawaPayService.detectOperator(country, value) ?? _operator;
+      }
+    });
   }
+
+  /// Numéro national sans indicatif ni 0 initial (préfixe de ligne au Gabon).
+  String _nationalNumber(PawaPayCountry country) =>
+      PawaPayService.localDigits(_phoneController.text, country)
+          .replaceFirst(RegExp(r'^0+'), '');
 
   Future<void> _handlePayment() async {
     setState(() {
@@ -133,20 +198,24 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
 
     // Cas Espèces : c'est le chauffeur qui confirme l'encaissement dans son
     // application (l'API prélève alors la commission sur son portefeuille).
-    if (_selectedMethod == PaymentMethodType.cash) {
+    if (_cash) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-              'Remettez ${widget.amount} FCFA en espèces au chauffeur. Il confirmera l\'encaissement.'),
+              'Remettez ${_money(widget.amount)} en espèces au chauffeur. Il confirmera l\'encaissement.'),
         ),
       );
       Navigator.pop(context, false);
       return;
     }
 
-    // Mobile Money (Airtel / Moov) via PawaPay
-    final phone = _phoneController.text.trim();
-    if (phone.isEmpty) {
+    final country = _country;
+    final operator = _operator;
+    if (country == null || operator == null) return;
+
+    // Mobile Money du pays de la course via PawaPay
+    final national = _nationalNumber(country);
+    if (national.length < 6) {
       setState(() => _errorMessage = 'Veuillez saisir votre numéro Mobile Money');
       return;
     }
@@ -158,8 +227,9 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
 
     final result = await RidePaymentService.instance.initiatePayment(
       rideId: widget.rideId,
-      phoneNumber: phone.startsWith('+') ? phone : '+241$phone',
-      operatorCode: _operatorCode,
+      phoneNumber: '${country.dialCode}$national',
+      operatorCode: operator.code,
+      country: country.code,
     );
 
     if (!mounted) return;
@@ -190,7 +260,7 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
       _isPolling = true;
       _transactionId = txId;
       _statusMessage = result.message ??
-          'Une demande de débit de ${widget.amount} FCFA a été envoyée sur votre téléphone.\nConfirmez en saisissant votre code PIN.';
+          'Une demande de débit de ${_money(widget.amount)} a été envoyée sur votre téléphone.\nConfirmez en saisissant votre code PIN.';
     });
 
     // Lancement du polling de statut
@@ -266,8 +336,12 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
             ),
             const SizedBox(height: 16),
 
-            // Écran de succès
-            if (_isSuccess) ...[
+            if (_loadingConfig) ...[
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 40),
+                child: Center(child: CircularProgressIndicator(color: _accent)),
+              ),
+            ] else if (_isSuccess) ...[
               _buildSuccessView(),
             ] else if (_isPolling) ...[
               _buildPollingView(),
@@ -281,6 +355,8 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
   }
 
   Widget _buildFormView() {
+    final country = _country;
+    final mobileMoney = country != null && !_cash;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -314,7 +390,9 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
         ),
         const SizedBox(height: 6),
         Text(
-          'Total à régler au Gabon (FCFA)',
+          country == null
+              ? 'Total à régler (${currencyLabel(_currency)})'
+              : 'Total à régler : ${country.name} (${currencyLabel(_currency)})',
           style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
         ),
         const SizedBox(height: 14),
@@ -331,27 +409,33 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'MONTANT TOTAL',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: Colors.grey,
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'MONTANT TOTAL',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.grey,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '${widget.amount} FCFA',
-                    style: const TextStyle(
-                      fontSize: 26,
-                      fontWeight: FontWeight.w900,
-                      color: _accent,
+                    const SizedBox(height: 4),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        _money(widget.amount),
+                        style: const TextStyle(
+                          fontSize: 26,
+                          fontWeight: FontWeight.w900,
+                          color: _accent,
+                        ),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
               const Icon(
                 Icons.account_balance_wallet_rounded,
@@ -363,50 +447,80 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
         ),
 
         const SizedBox(height: 20),
-        const Text(
-          'Moyen de paiement',
-          style: TextStyle(
-            fontSize: 15,
-            fontWeight: FontWeight.w700,
-            color: _ink,
-          ),
-        ),
-        const SizedBox(height: 12),
 
-        // Options de paiement
-        _buildMethodOption(
-          type: PaymentMethodType.airtelMoney,
-          title: 'Airtel Money Gabon',
-          subtitle: 'Débit instantané (07x)',
-          icon: Icons.phone_android_rounded,
-          color: Colors.red.shade700,
-        ),
-        const SizedBox(height: 8),
-        _buildMethodOption(
-          type: PaymentMethodType.moovMoney,
-          title: 'Moov Money Gabon',
-          subtitle: 'Débit instantané (06x)',
-          icon: Icons.phone_android_rounded,
-          color: Colors.blue.shade800,
-        ),
+        if (country == null) ...[
+          // Pays sans Mobile Money (Maroc) ou non proposé par l'API.
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Colors.grey.shade100,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              'Le paiement Mobile Money n\'est pas disponible dans ce pays : '
+              'réglez votre chauffeur en espèces.',
+              style: TextStyle(fontSize: 13, color: Colors.grey.shade800),
+            ),
+          ),
+          const SizedBox(height: 18),
+        ] else ...[
+          const Text(
+            'Moyen de paiement',
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: _ink,
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // Opérateurs Mobile Money du pays de la course
+          for (final op in country.operators) ...[
+            _buildMethodOption(
+              title: op.shortName,
+              subtitle: !_operatorPicked &&
+                      PawaPayService.detectOperator(
+                                  country, _phoneController.text)
+                              ?.code ==
+                          op.code
+                  ? 'Suggéré d\'après votre numéro'
+                  : 'Validation sur votre téléphone',
+              icon: Icons.phone_android_rounded,
+              color: _brandColor(op.brand),
+              selected: !_cash && _operator?.code == op.code,
+              onTap: () => setState(() {
+                _cash = false;
+                _operator = op;
+                _operatorPicked = true;
+                _errorMessage = null;
+              }),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ],
         if (widget.allowCash) ...[
-          const SizedBox(height: 8),
           _buildMethodOption(
-            type: PaymentMethodType.cash,
             title: 'Espèces (Cash)',
             subtitle: 'Payer directement au chauffeur',
             icon: Icons.payments_rounded,
             color: Colors.green.shade700,
+            selected: _cash,
+            onTap: () => setState(() {
+              _cash = true;
+              _errorMessage = null;
+            }),
           ),
+          const SizedBox(height: 8),
         ],
 
-        const SizedBox(height: 18),
+        const SizedBox(height: 10),
 
         // Champ numéro Mobile Money
-        if (_selectedMethod != PaymentMethodType.cash) ...[
-          const Text(
-            'Numéro Mobile Money (Gabon)',
-            style: TextStyle(
+        if (mobileMoney) ...[
+          Text(
+            'Numéro Mobile Money (${country.name})',
+            style: const TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w600,
               color: _ink,
@@ -422,9 +536,9 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
             ),
             child: Row(
               children: [
-                const Text(
-                  '+241',
-                  style: TextStyle(
+                Text(
+                  '${country.flag} ${country.dialCode}',
+                  style: const TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w700,
                     color: _ink,
@@ -437,9 +551,14 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
                   child: TextField(
                     controller: _phoneController,
                     keyboardType: TextInputType.phone,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.allow(RegExp(r'[0-9 ]')),
+                      LengthLimitingTextInputFormatter(16),
+                    ],
+                    onChanged: _onPhoneChanged,
                     decoration: const InputDecoration(
                       border: InputBorder.none,
-                      hintText: 'Ex: 07 12 34 56',
+                      hintText: 'Numéro Mobile Money',
                     ),
                     style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
                   ),
@@ -449,7 +568,8 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
           ),
           const SizedBox(height: 6),
           Text(
-            'Airtel Money (07…) et Moov Money (06…). Paiement sécurisé par PawaPay.',
+            '${country.operators.map((o) => o.shortName).join(', ')}. '
+            'Paiement sécurisé par PawaPay.',
             style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
           ),
           const SizedBox(height: 18),
@@ -485,7 +605,11 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
           width: double.infinity,
           height: 54,
           child: ElevatedButton(
-            onPressed: _isLoading ? null : _handlePayment,
+            onPressed: _isLoading
+                ? null
+                : (_cash || (mobileMoney && _operator != null))
+                    ? _handlePayment
+                    : () => Navigator.pop(context, false),
             style: ElevatedButton.styleFrom(
               backgroundColor: _accent,
               foregroundColor: Colors.white,
@@ -501,9 +625,11 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
                     child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5),
                   )
                 : Text(
-                    _selectedMethod == PaymentMethodType.cash
+                    _cash
                         ? 'Valider le paiement en espèces'
-                        : 'Payer ${widget.amount} FCFA',
+                        : mobileMoney
+                            ? 'Payer ${_money(widget.amount)}'
+                            : 'Fermer',
                     style: const TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w800,
@@ -515,16 +641,37 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
     );
   }
 
+  /// Couleur de la marque de l'opérateur (pastille de l'icône).
+  static Color _brandColor(String brand) {
+    switch (brand) {
+      case 'airtel':
+        return Colors.red.shade700;
+      case 'moov':
+        return Colors.blue.shade800;
+      case 'orange':
+        return Colors.orange.shade800;
+      case 'free':
+        return Colors.red.shade900;
+      case 'wave':
+        return Colors.lightBlue.shade600;
+      case 'mixx':
+        return Colors.amber.shade800;
+      default:
+        return _accent;
+    }
+  }
+
   Widget _buildMethodOption({
-    required PaymentMethodType type,
     required String title,
     required String subtitle,
     required IconData icon,
     required Color color,
+    required bool selected,
+    required VoidCallback onTap,
   }) {
-    final isSelected = _selectedMethod == type;
+    final isSelected = selected;
     return GestureDetector(
-      onTap: () => setState(() => _selectedMethod = type),
+      onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         decoration: BoxDecoration(
@@ -639,7 +786,7 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
             borderRadius: BorderRadius.circular(12),
           ),
           child: Text(
-            'Montant : ${widget.amount} FCFA • $_providerLabel',
+            'Montant : ${_money(widget.amount)} • ${_operator?.shortName ?? 'Mobile Money'}',
             style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
           ),
         ),
@@ -692,7 +839,7 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
         ),
         const SizedBox(height: 8),
         Text(
-          'Votre course de ${widget.amount} FCFA a été réglée avec succès.',
+          'Votre course de ${_money(widget.amount)} a été réglée avec succès.',
           textAlign: TextAlign.center,
           style: TextStyle(fontSize: 14, color: Colors.grey.shade600),
         ),
@@ -707,4 +854,3 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
     );
   }
 }
-

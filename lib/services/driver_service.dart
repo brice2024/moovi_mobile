@@ -366,6 +366,8 @@ class DriverService {
 
   /// Envoie ou met à jour l'offre du chauffeur connecté. Le nom, le véhicule,
   /// la note et la photo sont renseignés par le serveur depuis le profil.
+  /// Course à prix fixe (`priceType` = fixed) : un autre prix que celui de la
+  /// course lève [ApiException] `FIXED_PRICE` (422).
   Future<Map<String, dynamic>> sendDriverOffer({
     required String rideId,
     required int price,
@@ -406,7 +408,9 @@ class DriverService {
     }
   }
 
-  /// Annulation par le passager ou le chauffeur assigné.
+  /// Annulation par le passager ou le chauffeur assigné. Annulée par le
+  /// chauffeur avant la prise en charge, la course repasse en recherche
+  /// (« searching ») pour les autres chauffeurs.
   Future<Map<String, dynamic>> cancelRide(String rideId, {String? reason}) =>
       _api.request('POST', '/api/rides/$rideId/cancel',
           body: {if (reason != null) 'reason': reason});
@@ -428,16 +432,35 @@ class DriverService {
   // PORTEFEUILLE CHAUFFEUR & COMMISSIONS MOOVI
   // ───────────────────────────────────────────────────────────────────────
 
-  /// Solde, état de blocage et transactions (`GET /api/wallet`), du plus
-  /// récent au plus ancien. L'API limite [perPage] à 50.
-  Future<Map<String, dynamic>> getWallet({int perPage = 30, int page = 1}) =>
+  /// Solde, état de blocage, paramètres du wallet et transactions
+  /// (`GET /api/wallet`), du plus récent au plus ancien. L'API limite
+  /// [perPage] à 50.
+  ///
+  /// Champs du wallet : `walletBalance`, `currency`, `isWalletBlocked`,
+  /// `commissionRate`, `walletMinBalance` (seuil de blocage, 0 par défaut :
+  /// solde ≤ seuil = plus de nouvelles courses), `lowBalanceAlert`,
+  /// `rechargeLimits` {min, max}, `rechargeFee`, `totalRecharged`,
+  /// `totalCommissions`, `bonus` {threshold, amount, monthRides, todayRides,
+  /// remaining} (prime journalière), `driverCode` (ex. TG-1A2B), `country`
+  /// (ex. TGO), `mobileMoneyEnabled`, `mobileMoney` {phoneNumber,
+  /// operatorCode}, `serviceActive`.
+  ///
+  /// [type] : all | deposit | ride | commission | bonus ; [month] : AAAA-MM.
+  Future<Map<String, dynamic>> getWallet({
+    int perPage = 30,
+    int page = 1,
+    String? type,
+    String? month,
+  }) =>
       _api.request('GET', '/api/wallet', query: {
         'perPage': perPage,
         if (page > 1) 'page': page,
+        if (type != null && type != 'all') 'type': type,
+        if (month != null && month.isNotEmpty) 'month': month,
       });
 
   /// Portefeuille avec toutes les transactions depuis [since] (pages
-  /// successives, au plus [maxPages] requêtes) : sert au graphique des gains.
+  /// successives, au plus [maxPages] requêtes).
   Future<Map<String, dynamic>> getWalletSince(DateTime since,
       {int maxPages = 6}) async {
     final first = await getWallet(perPage: 50);
@@ -457,17 +480,39 @@ class DriverService {
     return {...first, 'transactions': transactions};
   }
 
-  /// Écoute le portefeuille du chauffeur connecté. Avec [since], charge toutes
-  /// les transactions depuis cette date ([getWalletSince]).
+  /// Écoute le portefeuille du chauffeur connecté ([perPage] dernières
+  /// transactions). Avec [since], charge toutes les transactions depuis cette
+  /// date ([getWalletSince]).
   Stream<Map<String, dynamic>> streamDriverWallet(
-          {DateTime? since, LiveRefresh? refresh}) =>
+          {DateTime? since, LiveRefresh? refresh, int perPage = 30}) =>
       liveApi(
-        since == null ? getWallet : () => getWalletSince(since),
+        since == null
+            ? () => getWallet(perPage: perPage)
+            : () => getWalletSince(since),
         refresh: refresh,
         events: const {'wallet:updated', 'ride:paid'},
         fallback: const Duration(seconds: 10),
         safety: const Duration(seconds: 60),
       );
+
+  /// Enregistre le numéro Mobile Money du chauffeur
+  /// (`PUT /api/drivers/me/mobile-money`), relu ensuite dans `mobileMoney`
+  /// {phoneNumber, operatorCode} de `GET /api/drivers/me` et `GET /api/wallet`.
+  Future<Map<String, dynamic>> setMobileMoney({
+    required String phoneNumber,
+    required String operatorCode,
+  }) async {
+    final data = await _api.request('PUT', '/api/drivers/me/mobile-money', body: {
+      'phoneNumber': phoneNumber,
+      'operatorCode': operatorCode,
+    });
+    final mm = data['mobileMoney'] is Map
+        ? Map<String, dynamic>.from(data['mobileMoney'] as Map)
+        : {'phoneNumber': phoneNumber, 'operatorCode': operatorCode};
+    final cached = cachedDriver;
+    if (cached != null) cachedDriver = {...cached, 'mobileMoney': mm};
+    return mm;
+  }
 
   /// Historique des courses du chauffeur et revenus (`statistics` : today,
   /// thisWeek, thisMonth → ridesCount, grossRevenue, commission, netRevenue).

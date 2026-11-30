@@ -1,11 +1,11 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:moovi/widgets/moovi_scaffold.dart';
 
 import '../../services/auth.dart';
 import '../../services/api_client.dart';
 import '../../services/local_notifications.dart';
 import '../../services/session.dart';
+import '../../theme/moovi_tokens.dart';
 import '../../widgets/notifications_page.dart';
 import 'settings_widgets.dart';
 
@@ -81,8 +81,7 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
           subtitle: 'Choisissez les notifications que vous souhaitez recevoir.',
           children: [
             if (user == null)
-              const Text('Vous devez être connecté.',
-                  style: TextStyle(color: Colors.white))
+              const SettingsMessage(text: 'Vous devez être connecté.')
             else ...[
               SettingsCard(
                 children: [
@@ -96,7 +95,7 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
                       value: enabled,
                       onChanged: _saving ? null : _setEnabled,
                       activeThumbColor: Colors.white,
-                      activeTrackColor: MooviGradient.end,
+                      activeTrackColor: MooviColors2.action,
                     ),
                   ),
                   SettingsTile(

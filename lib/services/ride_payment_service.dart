@@ -57,19 +57,24 @@ class RidePaymentStatus {
       message: json['message']?.toString());
 }
 
-/// Paiement d'une course par le passager : Airtel Money / Moov Money via
-/// PawaPay. Le jeton PawaPay reste dans le `.env` de l'API, qui initie le
-/// débit, vérifie le statut et marque la course payée (commission incluse).
+/// Paiement d'une course par le passager : Mobile Money du pays de la
+/// course (Togo, Gabon, Sénégal) via PawaPay. Le jeton PawaPay reste dans le
+/// `.env` de l'API, qui initie le débit, vérifie le statut et marque la
+/// course payée (commission incluse).
 class RidePaymentService {
   RidePaymentService._();
   static final instance = RidePaymentService._();
 
   /// `POST /api/rides/{rideId}/pay/mobile-money`
+  ///
+  /// [country] : code ISO alpha-3 du pays Mobile Money (TGO, GAB, SEN), dont
+  /// la monnaie doit être celle de la course ; [operatorCode] : opérateur
+  /// PawaPay de ce pays (ex. TMONEY_TGO, ORANGE_SEN).
   Future<RidePaymentInitiateResult> initiatePayment({
     required String rideId,
     required String phoneNumber,
     required String operatorCode,
-    String country = 'GAB',
+    required String country,
   }) async {
     try {
       return RidePaymentInitiateResult.fromJson(await ApiClient.instance.request(

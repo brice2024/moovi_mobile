@@ -4,14 +4,25 @@ import 'package:flutter/material.dart';
 import '../../services/auth.dart';
 import '../../services/api_client.dart';
 import '../../services/session.dart';
+import '../../theme/moovi_tokens.dart';
+import 'blocked_users_page.dart';
 import 'settings_widgets.dart';
 
-const _red = Color(0xFFC62828);
+const _red = MooviColors2.danger;
+
+/// Déconnexion refusée pendant une course chauffeur en cours (elle fermerait
+/// la course dans l'application alors qu'elle resterait en cours côté API).
+const kLogoutDuringRideText =
+    'Terminez ou annulez la course avant de vous déconnecter.';
 
 /// Sécurité du compte : numéro de connexion (code à usage unique, sans mot
 /// de passe), déconnexion et suppression du compte (`DELETE /api/users/me`).
 class SecurityPage extends StatefulWidget {
-  const SecurityPage({super.key});
+  const SecurityPage({super.key, this.duringActiveRide = false});
+
+  /// Ouverte pendant une course chauffeur : déconnexion et suppression du
+  /// compte désactivées.
+  final bool duringActiveRide;
 
   @override
   State<SecurityPage> createState() => _SecurityPageState();
@@ -69,7 +80,16 @@ class _SecurityPageState extends State<SecurityPage> {
     }
   }
 
+  /// Vrai (avec un message) si une course en cours interdit de fermer la
+  /// session.
+  bool _blockedByRide() {
+    if (!widget.duringActiveRide) return false;
+    _snack(kLogoutDuringRideText);
+    return true;
+  }
+
   Future<void> _signOut() async {
+    if (_blockedByRide()) return;
     final ok = await _confirm(
       title: 'Se déconnecter',
       message: 'Voulez-vous vraiment vous déconnecter ?',
@@ -79,6 +99,7 @@ class _SecurityPageState extends State<SecurityPage> {
   }
 
   Future<void> _deleteAccount() async {
+    if (_blockedByRide()) return;
     final ok = await _confirm(
       title: 'Supprimer mon compte',
       message: 'Votre compte sera désactivé et vos données personnelles '
@@ -118,14 +139,28 @@ class _SecurityPageState extends State<SecurityPage> {
         SettingsCard(
           children: [
             SettingsTile(
+              icon: Icons.block_rounded,
+              title: 'Utilisateurs bloqués',
+              subtitle: 'Gérer les personnes que vous avez bloquées',
+              onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const BlockedUsersPage())),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        SettingsCard(
+          children: [
+            SettingsTile(
               icon: Icons.logout_rounded,
               title: 'Se déconnecter',
+              subtitle: widget.duringActiveRide ? kLogoutDuringRideText : null,
               showChevron: false,
               trailing: _busy
                   ? const SizedBox(
                       width: 20,
                       height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: MooviColors2.action),
                     )
                   : null,
               onTap: _busy ? null : _signOut,

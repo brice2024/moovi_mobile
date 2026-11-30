@@ -1,11 +1,13 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:moovi/widgets/moovi_scaffold.dart';
 
-/// Brun foncé des textes posés sur les cartes claires des maquettes.
-const Color kMooviInk = Color(0xFF3A2208);
+import '../../theme/moovi_tokens.dart';
+import '../../widgets/moovi_scaffold.dart' show MooviHeader;
 
-/// Carte blanche arrondie regroupant des lignes de réglages (maquette 17).
+/// Brun foncé des textes et icônes des cartes de réglages (maquettes 93-94).
+const Color kMooviInk = MooviColors2.brown;
+
+/// Carte blanche bordée regroupant des lignes de réglages (maquette 93).
 class SettingsCard extends StatelessWidget {
   const SettingsCard({super.key, required this.children});
 
@@ -16,33 +18,26 @@ class SettingsCard extends StatelessWidget {
     final rows = <Widget>[];
     for (var i = 0; i < children.length; i++) {
       if (i > 0) {
-        rows.add(
-            const Divider(height: 1, thickness: 1, color: Color(0xFFF3ECE5)));
+        rows.add(const Divider(height: 1, thickness: 1, color: Color(0xFFF2EEEA)));
       }
       rows.add(children[i]);
     }
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(28),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.08),
-            blurRadius: 18,
-            offset: const Offset(0, 6),
-          ),
-        ],
+        borderRadius: BorderRadius.circular(26),
+        border: Border.all(color: MooviColors2.border),
+        boxShadow: MooviShape.softShadow,
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
       child: Column(children: rows),
     );
   }
 }
 
-/// Petit carré crème contenant une icône brune.
+/// Petit carré pêche contenant une icône brune.
 class SettingsIconBox extends StatelessWidget {
-  const SettingsIconBox(
-      {super.key, required this.icon, this.color = kMooviInk});
+  const SettingsIconBox({super.key, required this.icon, this.color = kMooviInk});
 
   final IconData icon;
   final Color color;
@@ -50,13 +45,13 @@ class SettingsIconBox extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 40,
-      height: 40,
+      width: 42,
+      height: 42,
       decoration: BoxDecoration(
-        color: MooviGradient.card,
+        color: MooviColors2.peach,
         borderRadius: BorderRadius.circular(12),
       ),
-      child: Icon(icon, size: 21, color: color),
+      child: Icon(icon, size: 22, color: color),
     );
   }
 }
@@ -102,8 +97,9 @@ class SettingsTile extends StatelessWidget {
                   Text(
                     title,
                     style: TextStyle(
+                      fontFamily: MooviText.family,
                       fontSize: 16,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w500,
                       color: titleColor,
                     ),
                   ),
@@ -111,10 +107,7 @@ class SettingsTile extends StatelessWidget {
                     const SizedBox(height: 2),
                     Text(
                       subtitle!,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: kMooviInk.withValues(alpha: 0.6),
-                      ),
+                      style: const TextStyle(fontSize: 12.5, color: MooviColors2.textGrey),
                     ),
                   ],
                 ],
@@ -123,17 +116,14 @@ class SettingsTile extends StatelessWidget {
             if (trailingText != null) ...[
               Text(
                 trailingText!,
-                style: TextStyle(
-                  fontSize: 13,
-                  color: kMooviInk.withValues(alpha: 0.75),
-                ),
+                style: TextStyle(fontSize: 13.5, color: kMooviInk.withValues(alpha: 0.85)),
               ),
               const SizedBox(width: 4),
             ],
             if (trailing != null) trailing!,
             if (showChevron && trailing == null)
               Icon(Icons.chevron_right_rounded,
-                  size: 24, color: kMooviInk.withValues(alpha: 0.7)),
+                  size: 24, color: kMooviInk.withValues(alpha: 0.6)),
           ],
         ),
       ),
@@ -141,52 +131,99 @@ class SettingsTile extends StatelessWidget {
   }
 }
 
-/// Squelette commun des pages de réglages : dégradé, en-tête avec retour,
-/// contenu défilant.
+/// Indicateur de chargement des pages blanches.
+class SettingsLoader extends StatelessWidget {
+  const SettingsLoader({super.key});
+
+  @override
+  Widget build(BuildContext context) => const Padding(
+        padding: EdgeInsets.all(32),
+        child: Center(child: CircularProgressIndicator(color: MooviColors2.action)),
+      );
+}
+
+/// Squelette commun des pages de réglages : fond blanc, en-tête (retour rond
+/// orange + titre centré), contenu défilant.
 class SettingsScaffold extends StatelessWidget {
   const SettingsScaffold({
     super.key,
     required this.title,
     required this.children,
     this.subtitle,
+    this.trailing,
   });
 
   final String title;
   final String? subtitle;
   final List<Widget> children;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: MooviGradient.start,
-      body: MooviGradientBackground(
-        child: SafeArea(
-          child: Column(
-            children: [
-              MooviHeader(title: title),
-              Expanded(
-                child: ListView(
-                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 32),
-                  children: [
-                    if (subtitle != null) ...[
-                      Text(
-                        subtitle!,
-                        style: TextStyle(
-                          fontSize: 14,
-                          height: 1.4,
-                          color: Colors.white.withValues(alpha: 0.9),
-                        ),
+      backgroundColor: Colors.white,
+      body: SafeArea(
+        child: Column(
+          children: [
+            MooviHeader(title: title, trailing: trailing),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 32),
+                children: [
+                  if (subtitle != null) ...[
+                    Text(
+                      subtitle!,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        height: 1.4,
+                        color: MooviColors2.textGrey,
                       ),
-                      const SizedBox(height: 18),
-                    ],
-                    ...children,
+                    ),
+                    const SizedBox(height: 18),
                   ],
-                ),
+                  ...children,
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
+    );
+  }
+}
+
+/// Texte d'information sur fond blanc (état vide, erreur).
+class SettingsMessage extends StatelessWidget {
+  const SettingsMessage({super.key, required this.text, this.icon, this.onRetry});
+
+  final String text;
+  final IconData? icon;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 8),
+      child: Column(children: [
+        if (icon != null) ...[
+          Container(
+            width: 64,
+            height: 64,
+            decoration: const BoxDecoration(color: MooviColors2.peach, shape: BoxShape.circle),
+            child: Icon(icon, size: 30, color: MooviColors2.action),
+          ),
+          const SizedBox(height: 14),
+        ],
+        Text(text,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 14.5, height: 1.4, color: MooviColors2.ink)),
+        if (onRetry != null)
+          TextButton(
+            onPressed: onRetry,
+            style: TextButton.styleFrom(foregroundColor: MooviColors2.action),
+            child: const Text('Réessayer', style: TextStyle(fontWeight: FontWeight.w600)),
+          ),
+      ]),
     );
   }
 }

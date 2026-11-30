@@ -6,16 +6,17 @@ import 'package:moovi/driversScreens/wallet/driver_wallet_page.dart';
 import 'package:moovi/services/driver_service.dart';
 import 'package:moovi/services/session.dart';
 import 'package:moovi/userScreens/map_page.dart';
-import 'package:moovi/userScreens/payments/payments_page.dart';
 import 'package:moovi/userScreens/profil/profile_page.dart';
-import 'package:moovi/widgets/moovi_scaffold.dart';
 
 import '../widgets/user_bottom_nav_bar.dart';
 import 'history/history.dart';
 
-/// Onglets principaux (maquette 17) : COURSE, HISTORIQUE, WALLET, PROFIL.
-/// WALLET affiche le portefeuille chauffeur (maquette 20) si l'utilisateur
-/// est inscrit comme chauffeur (`GET /api/drivers/me`), sinon ses paiements.
+enum _Tab { home, rides, wallet, profile }
+
+/// Onglets principaux (maquettes 77, 92-94), navigation « mixte » :
+/// - client : ACCUEIL, COURSES, PROFIL ;
+/// - chauffeur inscrit (`/api/auth/me` ou `GET /api/drivers/me`) :
+///   ACCUEIL, COURSES, SOLDE (portefeuille chauffeur), PROFIL.
 class Pagesmanager extends StatefulWidget {
   const Pagesmanager({super.key});
 
@@ -24,38 +25,60 @@ class Pagesmanager extends StatefulWidget {
 }
 
 class _PagesmanagerState extends State<Pagesmanager> {
-  static const _tabCount = 4;
-  static const _walletTab = 2;
-  static const _profileTab = 3;
+  /// Ordre des pages dans l'[IndexedStack] (fixe, indépendant des onglets
+  /// visibles, pour que chaque page garde son état).
+  static const _stackOrder = _Tab.values;
 
-  int _currentIndex = 0;
+  _Tab _current = _Tab.home;
 
   /// Onglets déjà ouverts : on ne les construit qu'à la première visite,
   /// puis ils restent en mémoire (la carte et la course en cours gardent
   /// leur état).
-  final Set<int> _visited = {0};
+  final Set<_Tab> _visited = {_Tab.home};
 
-  /// null = vérification en cours.
+  /// null = statut chauffeur inconnu (onglets client en attendant).
   bool? _isDriver = AppSession.instance.currentUser?.isDriver;
 
   StreamSubscription<AppUser?>? _sessionSub;
 
+  List<_Tab> get _tabs => _isDriver == true
+      ? const [_Tab.home, _Tab.rides, _Tab.wallet, _Tab.profile]
+      : const [_Tab.home, _Tab.rides, _Tab.profile];
+
+  static const _items = {
+    _Tab.home: MooviNavItem.home,
+    _Tab.rides: MooviNavItem.rides,
+    _Tab.wallet: MooviNavItem.wallet,
+    _Tab.profile: MooviNavItem.profile,
+  };
+
   @override
   void initState() {
     super.initState();
-    // Le profil (`/api/auth/me`) indique si l'utilisateur est chauffeur.
+    // Le profil (`/api/auth/me`) indique si l'utilisateur est chauffeur
+    // (mis à jour aussi après une inscription chauffeur).
     _sessionSub = AppSession.instance.changes.listen((user) {
       final isDriver = user?.isDriver;
-      if (mounted && isDriver != null && isDriver != _isDriver) {
-        setState(() => _isDriver = isDriver);
-      }
+      if (isDriver != null) _setDriver(isDriver);
     });
+    // L'onglet SOLDE dépend du statut chauffeur : on le vérifie dès
+    // l'ouverture (le profil en cache peut être ancien).
+    _refreshDriverStatus();
   }
 
   @override
   void dispose() {
     _sessionSub?.cancel();
     super.dispose();
+  }
+
+  void _setDriver(bool isDriver) {
+    if (!mounted || isDriver == _isDriver) return;
+    setState(() {
+      _isDriver = isDriver;
+      // Plus chauffeur : l'onglet SOLDE disparaît, retour à l'accueil.
+      if (!isDriver && _current == _Tab.wallet) _current = _Tab.home;
+    });
   }
 
   Future<void> _refreshDriverStatus() async {
@@ -67,66 +90,84 @@ class _PagesmanagerState extends State<Pagesmanager> {
       isDriver =
           _isDriver ?? AppSession.instance.currentUser?.isDriver ?? false;
     }
-    if (mounted && isDriver != _isDriver) setState(() => _isDriver = isDriver);
+    _setDriver(isDriver);
   }
 
-  void _select(int index) {
-    if (index == _walletTab) _refreshDriverStatus();
+  void _select(_Tab tab) {
+    if (tab == _Tab.wallet) _refreshDriverStatus();
     setState(() {
-      _currentIndex = index;
-      _visited.add(index);
+      _current = tab;
+      _visited.add(tab);
     });
   }
 
-  Widget _buildTab(int index) {
-    if (!_visited.contains(index)) return const SizedBox.shrink();
-    switch (index) {
-      case 0:
-        return MapPage(onProfileTap: () => _select(_profileTab));
-      case 1:
+  Widget _buildTab(_Tab tab) {
+    if (!_visited.contains(tab)) return const SizedBox.shrink();
+    switch (tab) {
+      case _Tab.home:
+        return MapPage(onProfileTap: () => _select(_Tab.profile));
+      case _Tab.rides:
         return const HistoryPage();
-      case _walletTab:
-        if (_isDriver == null) {
-          return const MooviGradientBackground(
-            child:
-                Center(child: CircularProgressIndicator(color: Colors.white)),
-          );
-        }
-        return _isDriver!
+      case _Tab.wallet:
+        return _isDriver == true
             ? const DriverWalletPage(embedded: true)
-            : const PaymentsPage();
-      default:
-        return ProfilePage(onBack: () => _select(0));
+            : const SizedBox.shrink();
+      case _Tab.profile:
+        return ProfilePage(
+          onBack: () => _select(_Tab.home),
+          // « Voir détails » du wallet (maquette 94) : bascule sur l'onglet
+          // SOLDE au lieu d'ouvrir le wallet en plein écran.
+          onOpenWallet:
+              _isDriver == true ? () => _select(_Tab.wallet) : null,
+        );
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final tabs = _tabs;
+    final current = tabs.contains(_current) ? _current : _Tab.home;
+    final theme = Theme.of(context);
     return PopScope(
-      // Le bouton retour Android ramène d'abord à l'onglet « COURSE ».
-      canPop: _currentIndex == 0,
+      // Le bouton retour Android ramène d'abord à l'onglet « ACCUEIL ».
+      canPop: current == _Tab.home,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _select(0);
+        if (!didPop) _select(_Tab.home);
       },
-      child: Scaffold(
-        resizeToAvoidBottomInset: false,
-        body: Stack(
-          children: [
-            IndexedStack(
-              index: _currentIndex,
-              children: [for (var i = 0; i < _tabCount; i++) _buildTab(i)],
-            ),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: CustomNavbar(
-                selectedIndex: _currentIndex,
-                onItemSelected: _select,
-              ),
-            ),
-          ],
+      // La barre d'onglets fait partie du corps : les messages (SnackBar
+      // flottants) s'affichent au-dessus d'elle.
+      child: Theme(
+        data: theme.copyWith(
+          snackBarTheme: theme.snackBarTheme.copyWith(
+            insetPadding:
+                const EdgeInsets.fromLTRB(15, 5, 15, kMooviNavBarHeight + 8),
+          ),
         ),
+        child: _buildScaffold(tabs, current),
+      ),
+    );
+  }
+
+  Widget _buildScaffold(List<_Tab> tabs, _Tab current) {
+    return Scaffold(
+      resizeToAvoidBottomInset: false,
+      body: Stack(
+        children: [
+          IndexedStack(
+            index: _stackOrder.indexOf(current),
+            children: [for (final tab in _stackOrder) _buildTab(tab)],
+          ),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: CustomNavbar(
+              items: [for (final tab in tabs) _items[tab]!],
+              selectedIndex: tabs.indexOf(current),
+              onItemSelected: (i) => _select(tabs[i]),
+            ),
+          ),
+        ],
       ),
     );
   }
