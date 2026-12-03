@@ -120,7 +120,29 @@ class PlacesService {
   /// si elle est inconnue ou si l'API ne propose pas encore ce service.
   /// Ne lève jamais d'exception : le point reste utilisable sans adresse.
   Future<String?> reverseGeocode(LatLng position,
+          {String language = 'fr'}) async =>
+      (await reverseLookup(position, language: language)).address;
+
+  /// Comme [reverseGeocode], mais indique aussi si le point est hors de la
+  /// zone de service du pays de l'utilisateur (refus `OUTSIDE_SERVICE_AREA`
+  /// de l'API) : ce point ne peut alors pas servir à une course.
+  Future<ReverseLookup> reverseLookup(LatLng position,
       {String language = 'fr'}) async {
+    try {
+      return ReverseLookup(
+          address: await _reverseAddress(position, language: language));
+    } on ApiException catch (e) {
+      if (e.code == 'OUTSIDE_SERVICE_AREA') {
+        return ReverseLookup(outsideServiceArea: true, message: e.message);
+      }
+      return const ReverseLookup();
+    } catch (_) {
+      return const ReverseLookup();
+    }
+  }
+
+  Future<String?> _reverseAddress(LatLng position,
+      {required String language}) async {
     if (_reverseUnavailable) return null;
     try {
       final data = await _api.request(
@@ -138,11 +160,14 @@ class PlacesService {
               .trim();
       return address == null || address.isEmpty ? null : address;
     } on ApiException catch (e) {
-      if (e.statusCode == 404 || e.statusCode == 405) {
-        _reverseUnavailable = true;
-      }
-      return null;
-    } catch (_) {
+      // Hors zone : remonté à [reverseLookup] (pas une panne du service).
+      if (e.code == 'OUTSIDE_SERVICE_AREA') rethrow;
+      // Route absente de l'API (ancienne version) : ne plus insister. Une
+      // adresse simplement introuvable pour ce point (ADDRESS_NOT_FOUND) ne
+      // désactive pas le service.
+      final routeMissing = (e.statusCode == 404 && e.code != 'ADDRESS_NOT_FOUND') ||
+          e.statusCode == 405;
+      if (routeMissing) _reverseUnavailable = true;
       return null;
     }
   }
@@ -183,4 +208,22 @@ class PlacesService {
   }
 
   void dispose() {}
+}
+
+/// Résultat d'une recherche d'adresse pour un point choisi sur la carte.
+class ReverseLookup {
+  const ReverseLookup({
+    this.address,
+    this.outsideServiceArea = false,
+    this.message,
+  });
+
+  /// Adresse lisible, ou null si elle est inconnue.
+  final String? address;
+
+  /// Point hors de la zone de service du pays de l'utilisateur.
+  final bool outsideServiceArea;
+
+  /// Message de l'API à afficher quand [outsideServiceArea] est vrai.
+  final String? message;
 }

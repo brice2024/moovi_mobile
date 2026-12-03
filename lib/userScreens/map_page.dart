@@ -162,6 +162,10 @@ class _MapPageState extends State<MapPage> {
   LatLng? _pickCenter;
   String _pickLabel = '';
   bool _pickLoading = false;
+
+  /// Le point visé est hors de la zone de service du pays de l'utilisateur :
+  /// il ne peut pas être confirmé.
+  bool _pickOutside = false;
   int _pickRequest = 0;
 
   // Chauffeurs disponibles à proximité (API `GET /api/drivers/nearby`).
@@ -645,6 +649,7 @@ class _MapPageState extends State<MapPage> {
       _stage = _Stage.pickOnMap;
       _pickCenter = start;
       _pickLabel = '';
+      _pickOutside = false;
     });
     if (start != null) {
       final c = await _mapController.future;
@@ -668,11 +673,15 @@ class _MapPageState extends State<MapPage> {
     if (center == null) return;
     final id = ++_pickRequest;
     setState(() => _pickLoading = true);
-    final address = await _search.addressFor(center);
+    final lookup = await _search.lookupPoint(center);
     if (!mounted || id != _pickRequest) return;
     setState(() {
       _pickLoading = false;
-      _pickLabel = address ?? _coordinatesLabel(center);
+      _pickOutside = lookup.outsideServiceArea;
+      _pickLabel = lookup.outsideServiceArea
+          ? (lookup.message ??
+              'Ce lieu est en dehors de la zone desservie par Moovi.')
+          : lookup.address ?? _coordinatesLabel(center);
     });
   }
 
@@ -681,7 +690,7 @@ class _MapPageState extends State<MapPage> {
 
   void _confirmPick() {
     final center = _pickCenter;
-    if (center == null) return;
+    if (center == null || _pickOutside) return;
     final label =
         _pickLabel.isNotEmpty ? _pickLabel : _coordinatesLabel(center);
     _search.fillPlace(_pickField, label, center);
@@ -1298,6 +1307,7 @@ class _MapPageState extends State<MapPage> {
                       ? 'Déplacez la carte pour placer le repère'
                       : _pickLabel,
                   loading: _pickLoading,
+                  outsideServiceArea: _pickOutside,
                   onConfirm: _confirmPick,
                   onCancel: _cancelPick,
                   bottomInset: navInset,

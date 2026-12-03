@@ -30,10 +30,11 @@ String vehicleTopAsset(VehicleKind kind) => kind == VehicleKind.moto
     ? 'assets/images/moto_top.png'
     : 'assets/images/car_top_white.png';
 
-/// Icônes de la carte : voitures orange vues de dessus et petits scooters
-/// marron (accueil), véhicule du chauffeur sur pastille orange (suivi),
+/// Icônes de la carte : voitures grises vues de dessus (image de la maquette
+/// Figma, avant vers le haut pour suivre le cap) et petits scooters marron,
 /// position du client (rond orange-rouge à flèche blanche) et destination
-/// (point noir cerclé d'orange).
+/// (point noir cerclé d'orange). Le chauffeur de la course suivie utilise la
+/// même voiture grise, un peu plus grande.
 class VehicleMarkerIcons {
   VehicleMarkerIcons._();
 
@@ -64,9 +65,11 @@ class VehicleMarkerIcons {
     if (_loaded) return;
     _loaded = true;
     try {
-      car = await _asset('assets/icon/car4.png', 30);
+      // Voiture grise 3D de la maquette avec ombre douce (image 163 × 300 :
+      // proportions conservées, un carré l'écraserait).
+      car = await _asset(_carAsset, 20, height: 36.8);
       moto = await _asset('assets/images/moto_marker.png', 28);
-      driverCar = await _asset('assets/images/marker_driver_car.png', 46);
+      driverCar = await _asset(_carAsset, 25, height: 46);
       driverMoto = await _asset('assets/images/marker_driver_moto.png', 46);
       pickup = await _locationMarker();
       destination = await _dotMarker(MooviColors2.ink, MooviColors2.accent);
@@ -76,13 +79,23 @@ class VehicleMarkerIcons {
     }
   }
 
-  static Future<BitmapDescriptor> _asset(String path, double size) =>
-      BitmapDescriptor.asset(
-        ImageConfiguration(size: Size(size, size)),
-        path,
-        width: size,
-        height: size,
-      );
+  /// Voiture grise vue de dessus (maquette Figma, « pngwing 1.svg » : image
+  /// intégrée de 771 × 358 px), tournée avant vers le haut, réduite à 256 px
+  /// de haut, ombre douce intégrée pour rester visible sur la carte claire.
+  static const _carAsset = 'assets/images/car_grey.png';
+
+  /// Icône depuis un fichier, en taille logique [width] × [height]
+  /// (carrée si [height] est omise).
+  static Future<BitmapDescriptor> _asset(String path, double width,
+      {double? height}) {
+    final h = height ?? width;
+    return BitmapDescriptor.asset(
+      ImageConfiguration(size: Size(width, h)),
+      path,
+      width: width,
+      height: h,
+    );
+  }
 
   /// Rond orange-rouge cerclé de blanc avec une flèche de navigation.
   static Future<BitmapDescriptor> _locationMarker() async {

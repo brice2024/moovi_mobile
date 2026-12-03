@@ -176,6 +176,10 @@ class PlaceSearchController extends ChangeNotifier {
   /// Adresse lisible d'un point, ou null si le service ne répond pas.
   Future<String?> addressFor(LatLng latLng) => _service.reverseGeocode(latLng);
 
+  /// Adresse d'un point et indication « hors zone de service ».
+  Future<ReverseLookup> lookupPoint(LatLng latLng) =>
+      _service.reverseLookup(latLng);
+
   void _fill(SearchField field, String text) {
     // Modifier `.value` par code ne déclenche pas le onChanged du TextField,
     // donc le lieu choisi n'est pas invalidé.

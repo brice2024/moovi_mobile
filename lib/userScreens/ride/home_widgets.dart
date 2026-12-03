@@ -208,11 +208,16 @@ class MapPickOverlay extends StatelessWidget {
     required this.onConfirm,
     required this.onCancel,
     this.bottomInset = 0,
+    this.outsideServiceArea = false,
   });
 
   final String title;
   final String addressLabel;
   final bool loading;
+
+  /// Point hors de la zone de service : libellé en rouge, confirmation
+  /// impossible.
+  final bool outsideServiceArea;
   final VoidCallback onConfirm;
   final VoidCallback onCancel;
   final double bottomInset;
@@ -287,7 +292,9 @@ class MapPickOverlay extends StatelessWidget {
                                 loading ? FontWeight.w400 : FontWeight.w600,
                             color: loading
                                 ? MooviColors2.textGrey
-                                : MooviColors2.brown,
+                                : outsideServiceArea
+                                    ? MooviColors2.danger
+                                    : MooviColors2.brown,
                           ),
                         ),
                       ],
@@ -305,7 +312,7 @@ class MapPickOverlay extends StatelessWidget {
           child: SizedBox(
             height: 56,
             child: ElevatedButton.icon(
-              onPressed: loading ? null : onConfirm,
+              onPressed: loading || outsideServiceArea ? null : onConfirm,
               icon: const Icon(Icons.check_rounded),
               label: const Text('Confirmer ce point', style: MooviText.button),
               style: ElevatedButton.styleFrom(
