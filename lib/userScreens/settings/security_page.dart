@@ -128,9 +128,9 @@ class _SecurityPageState extends State<SecurityPage> {
             ),
             const SettingsTile(
               icon: Icons.verified_user_rounded,
-              title: 'Connexion par code',
+              title: 'Connexion par code SMS',
               subtitle: 'Aucun mot de passe : un code à usage unique vous est '
-                  'envoyé à chaque connexion.',
+                  'envoyé par SMS à chaque connexion.',
               showChevron: false,
             ),
           ],

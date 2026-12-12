@@ -10,11 +10,14 @@ import '../../driversScreens/wallet/wallet_widgets.dart' show WalletInfo;
 import '../../services/api_client.dart';
 import '../../services/auth.dart';
 import '../../services/driver_service.dart';
+import '../../services/driver_presence.dart';
 import '../../services/realtime_service.dart' show LiveRefresh;
 import '../../services/session.dart';
 import '../../theme/moovi_countries.dart';
 import '../../theme/moovi_tokens.dart';
+import '../../widgets/driver_availability.dart';
 import '../../widgets/moovi_refresh.dart';
+import '../../widgets/referral_page.dart';
 import '../../widgets/user_bottom_nav_bar.dart';
 import '../settings/language_page.dart';
 import '../settings/notifications_settings_page.dart';
@@ -57,8 +60,8 @@ class _ProfilePageState extends State<ProfilePage> {
 
   /// Flux du wallet et état des documents, créés pour un chauffeur inscrit.
   void _ensureDriverData() {
-    _wallet ??=
-        DriverService.instance.streamDriverWallet(refresh: _walletRefresh, perPage: 1);
+    _wallet ??= DriverService.instance
+        .streamDriverWallet(refresh: _walletRefresh, perPage: 1);
     _documents ??= DriverService.instance.getDocuments();
   }
 
@@ -261,12 +264,14 @@ class _ProfileContentState extends State<_ProfileContent> {
                 onPressed: () => _push(EditProfilePage(profile: profile)),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: MooviColors2.ink,
-                  side: const BorderSide(color: MooviColors2.action, width: 1.2),
+                  side:
+                      const BorderSide(color: MooviColors2.action, width: 1.2),
                   padding: const EdgeInsets.symmetric(horizontal: 24),
                   shape: const StadiumBorder(),
                 ),
                 child: const Text('Modifier profil',
-                    style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500)),
+                    style:
+                        TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500)),
               ),
             ),
           ),
@@ -276,7 +281,9 @@ class _ProfileContentState extends State<_ProfileContent> {
               Expanded(
                 child: _StatCard(
                   icon: Icons.star_rounded,
-                  value: profile.rating > 0 ? profile.rating.toStringAsFixed(1) : '–',
+                  value: profile.rating > 0
+                      ? profile.rating.toStringAsFixed(1)
+                      : '–',
                   label: 'NOTE',
                 ),
               ),
@@ -291,12 +298,15 @@ class _ProfileContentState extends State<_ProfileContent> {
             ],
           ),
           const SizedBox(height: 18),
-          if (isDriver) ..._driverSection() else _driverBanner(
-            title: 'Passer en mode chauffeur',
-            subtitle: _driverSubtitle,
-            color: MooviColors2.action,
-            icon: Icons.trending_up_rounded,
-          ),
+          if (isDriver)
+            ..._driverSection()
+          else
+            _driverBanner(
+              title: 'Passer en mode chauffeur',
+              subtitle: _driverSubtitle,
+              color: MooviColors2.action,
+              icon: Icons.trending_up_rounded,
+            ),
           const SizedBox(height: 18),
           SettingsCard(
             children: [
@@ -316,6 +326,11 @@ class _ProfileContentState extends State<_ProfileContent> {
                 trailingText: 'Français',
                 onTap: () => _push(const LanguagePage()),
               ),
+              SettingsTile(
+                icon: Icons.card_giftcard_rounded,
+                title: 'Parrainage',
+                onTap: () => _push(const ReferralPage()),
+              ),
             ],
           ),
         ],
@@ -329,6 +344,11 @@ class _ProfileContentState extends State<_ProfileContent> {
 
   List<Widget> _driverSection() {
     return [
+      // Disponibilité activable sans entrer dans l'espace chauffeur.
+      if (DriverPresence.instance.isDriver) ...[
+        const DriverAvailabilityCard(),
+        const SizedBox(height: 16),
+      ],
       Row(children: [
         const Expanded(
           child: Text('MON WALLET',
@@ -346,7 +366,8 @@ class _ProfileContentState extends State<_ProfileContent> {
             padding: EdgeInsets.zero,
             visualDensity: VisualDensity.compact,
           ),
-          child: const Text('Voir détails', style: TextStyle(fontWeight: FontWeight.w600)),
+          child: const Text('Voir détails',
+              style: TextStyle(fontWeight: FontWeight.w600)),
         ),
       ]),
       const SizedBox(height: 8),
@@ -399,7 +420,8 @@ class _ProfileContentState extends State<_ProfileContent> {
 
   static DocStatus _aggregate(List<DocStatus> statuses) {
     if (statuses.contains(DocStatus.rejected)) return DocStatus.rejected;
-    if (statuses.every((s) => s == DocStatus.verified)) return DocStatus.verified;
+    if (statuses.every((s) => s == DocStatus.verified))
+      return DocStatus.verified;
     if (statuses.contains(DocStatus.missing)) return DocStatus.missing;
     return DocStatus.pending;
   }
@@ -433,7 +455,8 @@ class _ProfileContentState extends State<_ProfileContent> {
                         )),
                     const SizedBox(height: 4),
                     Text(subtitle,
-                        style: const TextStyle(fontSize: 12.5, color: Color(0xE6FFFFFF))),
+                        style: const TextStyle(
+                            fontSize: 12.5, color: Color(0xE6FFFFFF))),
                   ],
                 ),
               ),
@@ -450,7 +473,8 @@ class _ProfileContentState extends State<_ProfileContent> {
                         child: SizedBox(
                           width: 20,
                           height: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: Colors.white),
                         ),
                       )
                     : Icon(icon, color: Colors.white, size: 26),
@@ -464,7 +488,8 @@ class _ProfileContentState extends State<_ProfileContent> {
 }
 
 class _StatCard extends StatelessWidget {
-  const _StatCard({required this.icon, required this.value, required this.label});
+  const _StatCard(
+      {required this.icon, required this.value, required this.label});
 
   final IconData icon;
   final String value;
@@ -533,30 +558,38 @@ class _WalletCard extends StatelessWidget {
           ),
           child: Row(children: [
             Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('Solde disponible',
-                    style: TextStyle(fontSize: 14, color: MooviColors2.ink)),
-                const SizedBox(height: 4),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text.rich(TextSpan(children: [
-                    TextSpan(
-                      text: w == null ? '–' : formatNumber(w.balance),
-                      style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w800),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Solde disponible',
+                        style:
+                            TextStyle(fontSize: 14, color: MooviColors2.ink)),
+                    const SizedBox(height: 4),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text.rich(
+                          TextSpan(children: [
+                            TextSpan(
+                              text: w == null ? '–' : formatNumber(w.balance),
+                              style: const TextStyle(
+                                  fontSize: 30, fontWeight: FontWeight.w800),
+                            ),
+                            TextSpan(
+                              text: ' ${w?.currencyText ?? currencyLabel()}',
+                              style: const TextStyle(
+                                  fontSize: 18, fontWeight: FontWeight.w700),
+                            ),
+                          ]),
+                          style: const TextStyle(color: MooviColors2.ink)),
                     ),
-                    TextSpan(
-                      text: ' ${w?.currencyText ?? currencyLabel()}',
-                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-                    ),
-                  ]), style: const TextStyle(color: MooviColors2.ink)),
-                ),
-                if (w != null && !w.serviceActive) ...[
-                  const SizedBox(height: 4),
-                  const Text('Service suspendu • Solde insuffisant',
-                      style: TextStyle(fontSize: 12, color: MooviColors2.danger)),
-                ],
-              ]),
+                    if (w != null && !w.serviceActive) ...[
+                      const SizedBox(height: 4),
+                      const Text('Service suspendu • Solde insuffisant',
+                          style: TextStyle(
+                              fontSize: 12, color: MooviColors2.danger)),
+                    ],
+                  ]),
             ),
             Container(
               width: 50,
@@ -589,21 +622,42 @@ class _DocChip extends StatelessWidget {
       return const SizedBox(
         width: 16,
         height: 16,
-        child: CircularProgressIndicator(strokeWidth: 2, color: MooviColors2.action),
+        child: CircularProgressIndicator(
+            strokeWidth: 2, color: MooviColors2.action),
       );
     }
     final (String label, Color fg, Color bg) = switch (s) {
-      DocStatus.verified => ('VÉRIFIÉ', MooviColors2.success, const Color(0xFFE3F6EC)),
-      DocStatus.pending => ('EN ATTENTE', const Color(0xFFB2600A), MooviColors2.peach),
-      DocStatus.rejected => ('REFUSÉ', MooviColors2.danger, MooviColors2.dangerSoft),
-      DocStatus.missing => ('À ENVOYER', MooviColors2.textGrey, MooviColors2.chipGrey),
+      DocStatus.verified => (
+          'VÉRIFIÉ',
+          MooviColors2.success,
+          const Color(0xFFE3F6EC)
+        ),
+      DocStatus.pending => (
+          'EN ATTENTE',
+          const Color(0xFFB2600A),
+          MooviColors2.peach
+        ),
+      DocStatus.rejected => (
+          'REFUSÉ',
+          MooviColors2.danger,
+          MooviColors2.dangerSoft
+        ),
+      DocStatus.missing => (
+          'À ENVOYER',
+          MooviColors2.textGrey,
+          MooviColors2.chipGrey
+        ),
     };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(8)),
+      decoration:
+          BoxDecoration(color: bg, borderRadius: BorderRadius.circular(8)),
       child: Text(label,
           style: TextStyle(
-              fontSize: 10.5, fontWeight: FontWeight.w700, letterSpacing: 0.4, color: fg)),
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.4,
+              color: fg)),
     );
   }
 }

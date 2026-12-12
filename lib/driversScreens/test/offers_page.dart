@@ -6,8 +6,8 @@ import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 
 import '../../services/api_client.dart';
+import '../../services/driver_presence.dart';
 import '../../services/driver_service.dart';
-import '../../services/local_notifications.dart';
 import '../../services/realtime_service.dart';
 import '../../theme/moovi_tokens.dart';
 import '../driver_docs_verification_page.dart';
@@ -42,7 +42,6 @@ class _OffersPageState extends State<OffersPage> {
   String? _mapStyle;
 
   StreamSubscription<RealtimeEvent>? _offlineSub;
-  StreamSubscription<RealtimeEvent>? _acceptedSub;
   StreamSubscription<Map<String, dynamic>>? _walletSub;
 
   /// Dernier état du portefeuille (un seul abonnement, fermé au dispose).
@@ -52,15 +51,14 @@ class _OffersPageState extends State<OffersPage> {
   /// `liveApi` ne peut être écouté qu'une fois).
   Stream<List<Map<String, dynamic>>>? _rides;
 
-  Stream<List<Map<String, dynamic>>> _newRidesStream() =>
-      DriverService.instance
-          .availableRidesStream(
-            latitude: () => _driverLocation?.latitude,
-            longitude: () => _driverLocation?.longitude,
-          )
-          // Dossier non validé : écran de vérification au lieu d'une liste
-          // vide ou d'un message d'erreur.
-          .handleError((Object _) => _openVerification(), test: _isNotVerified);
+  Stream<List<Map<String, dynamic>>> _newRidesStream() => DriverService.instance
+      .availableRidesStream(
+        latitude: () => _driverLocation?.latitude,
+        longitude: () => _driverLocation?.longitude,
+      )
+      // Dossier non validé : écran de vérification au lieu d'une liste
+      // vide ou d'un message d'erreur.
+      .handleError((Object _) => _openVerification(), test: _isNotVerified);
 
   /// Dossier chauffeur non validé : `DRIVER_NOT_VERIFIED`, ou 403 sans code
   /// connu sur `/api/rides/available`.
@@ -68,8 +66,11 @@ class _OffersPageState extends State<OffersPage> {
       e is ApiException &&
       (e.code == 'DRIVER_NOT_VERIFIED' ||
           (e.statusCode == 403 &&
-              !const {'WALLET_BLOCKED', 'ACCOUNT_DISABLED', 'DRIVER_NOT_REGISTERED'}
-                  .contains(e.code)));
+              !const {
+                'WALLET_BLOCKED',
+                'ACCOUNT_DISABLED',
+                'DRIVER_NOT_REGISTERED'
+              }.contains(e.code)));
 
   bool _openingVerification = false;
 
@@ -88,35 +89,27 @@ class _OffersPageState extends State<OffersPage> {
     });
   }
 
-  bool _openingActiveRide = false;
+  final _presence = DriverPresence.instance;
 
-  /// Offre acceptée alors que le chauffeur n'est pas sur le détail de la
-  /// course : on ouvre directement la course active.
-  Future<void> _onOfferAccepted(RealtimeEvent e) async {
-    final ride = e.data;
-    if (!mounted || _openingActiveRide) return;
-    if (ride['driverId']?.toString() != _driverId || _driverId.isEmpty) return;
-    if (RideDetailsPage.watchingRideId == ride['id']?.toString()) return;
-    _openingActiveRide = true;
-    try {
-      await Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => ActiveRidePage(
-            offer: RideOffer.fromApi(ride),
-            agreedPrice: asNum(ride['finalPrice'])?.toInt(),
-            initialStatus: ride['status']?.toString(),
-          ),
-        ),
-      );
-    } finally {
-      _openingActiveRide = false;
-    }
+  /// L'état « en ligne » vient du service global [DriverPresence] : il peut
+  /// changer ailleurs (profil, bandeau de l'accueil, serveur). Une offre
+  /// acceptée ouvre la course active depuis ce service, où que l'on soit.
+  void _onPresenceChanged() {
+    if (!mounted) return;
+    final online = _presence.online.value;
+    if (online == _isOnline) return;
+    setState(() {
+      _setOnlineState(online);
+      _rides = online ? _newRidesStream() : null;
+    });
   }
 
   @override
   void initState() {
     super.initState();
+    _presence.offersPageVisible = true;
+    _setOnlineState(_presence.online.value);
+    _presence.online.addListener(_onPresenceChanged);
     loadLightMapStyle().then((s) {
       if (mounted) setState(() => _mapStyle = s);
     });
@@ -130,23 +123,21 @@ class _OffersPageState extends State<OffersPage> {
             e.data['reason'] != 'on_ride' &&
             e.data['driverId']?.toString() == _driverId)
         .listen((e) {
-      if (!mounted || !_isOnline || _switching) return;
-      DriverService.instance.stopLocationHeartbeat();
-      setState(() {
-        _setOnlineState(false);
-        _rides = null;
-      });
-      final blocked = e.data['reason'] == 'wallet_blocked';
-      showDriverSnack(
-        context,
-        blocked
-            ? 'Solde insuffisant : vous êtes HORS LIGNE. Rechargez votre wallet.'
-            : 'Vous avez été mis HORS LIGNE (connexion perdue). Repassez en ligne pour recevoir des courses.',
-        error: blocked,
-      );
-    });
-    _acceptedSub = RealtimeService.instance
-        .on(const {'ride:accepted'}).listen(_onOfferAccepted);
+          if (!mounted || !_isOnline || _switching) return;
+          DriverService.instance.stopLocationHeartbeat();
+          setState(() {
+            _setOnlineState(false);
+            _rides = null;
+          });
+          final blocked = e.data['reason'] == 'wallet_blocked';
+          showDriverSnack(
+            context,
+            blocked
+                ? 'Solde insuffisant : vous êtes HORS LIGNE. Rechargez votre wallet.'
+                : 'Vous avez été mis HORS LIGNE (connexion perdue). Repassez en ligne pour recevoir des courses.',
+            error: blocked,
+          );
+        });
     _walletSub = DriverService.instance.streamDriverWallet(perPage: 1).listen(
           (w) => _wallet.value = WalletInfo(w),
           onError: (_) {},
@@ -157,18 +148,14 @@ class _OffersPageState extends State<OffersPage> {
   @override
   void dispose() {
     _offlineSub?.cancel();
-    _acceptedSub?.cancel();
+    _presence.online.removeListener(_onPresenceChanged);
+    _presence.offersPageVisible = false;
     _walletSub?.cancel();
     _wallet.dispose();
     _onlineNotifier.dispose();
     _switchingNotifier.dispose();
-    // Quitter l'espace chauffeur = passer hors ligne.
-    DriverService.instance.stopLocationHeartbeat();
-    if (_isOnline) {
-      DriverService.instance
-          .setAvailability(isOnline: false)
-          .then((_) {}, onError: (_) {});
-    }
+    // Quitter l'espace chauffeur ne met PAS hors ligne : le chauffeur reste
+    // disponible (interrupteur du profil ou de l'accueil pour arrêter).
     super.dispose();
   }
 
@@ -188,8 +175,10 @@ class _OffersPageState extends State<OffersPage> {
     // Reprend une course déjà acceptée (application relancée en cours de course).
     try {
       final active = await DriverService.instance.getActiveRide(role: 'driver');
-      if (active != null && mounted) {
-        _openingActiveRide = true;
+      if (active != null &&
+          mounted &&
+          DriverPresence.openActiveRideId != active['id']?.toString()) {
+        DriverPresence.openActiveRideId = active['id']?.toString();
         await Navigator.push(
           context,
           MaterialPageRoute(
@@ -200,12 +189,18 @@ class _OffersPageState extends State<OffersPage> {
             ),
           ),
         );
-        _openingActiveRide = false;
       }
-    } catch (_) {
-      _openingActiveRide = false;
+    } catch (_) {}
+    // Entrer dans l'espace chauffeur met en ligne (s'il ne l'était pas déjà).
+    if (mounted && !_presence.online.value) {
+      await _setOnline(true, silent: true);
     }
-    if (mounted) await _setOnline(true, silent: true);
+    if (mounted && _presence.online.value && _rides == null) {
+      setState(() {
+        _setOnlineState(true);
+        _rides = _newRidesStream();
+      });
+    }
   }
 
   Future<void> _initDriverLocation() async {
@@ -236,10 +231,10 @@ class _OffersPageState extends State<OffersPage> {
     setState(() => _setSwitching(true));
     final loc = _driverLocation ?? defaultMapCenter();
     try {
-      // Notifications système : nouvelles courses reçues en arrière-plan.
-      if (online) await LocalNotifications.instance.requestPermission();
-      final result = await DriverService.instance.setAvailability(
-        isOnline: online,
+      // Service global : permission de notifications, position partagée en
+      // arrière-plan, état visible dans toute l'application.
+      final result = await _presence.setOnline(
+        online,
         latitude: loc.latitude,
         longitude: loc.longitude,
       );
@@ -247,16 +242,9 @@ class _OffersPageState extends State<OffersPage> {
       // chauffeur repassera en ligne automatiquement à la fin, ce n'est pas
       // un passage hors ligne.
       final onRide = online && result['onRide'] == true;
-      if (!mounted) {
-        // L'espace chauffeur a été quitté pendant la requête.
-        if (online) {
-          DriverService.instance.stopLocationHeartbeat();
-          DriverService.instance
-              .setAvailability(isOnline: false)
-              .then((_) {}, onError: (_) {});
-        }
-        return;
-      }
+      // L'espace chauffeur a pu être quitté pendant la requête : le chauffeur
+      // reste dans l'état demandé (géré par DriverPresence).
+      if (!mounted) return;
       setState(() {
         _setOnlineState(online);
         _rides = online ? _newRidesStream() : null;
@@ -314,8 +302,8 @@ class _OffersPageState extends State<OffersPage> {
         ),
       ));
 
-  void _openRide(RideOffer offer) => Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => RideDetailsPage(offer: offer)));
+  void _openRide(RideOffer offer) => Navigator.of(context)
+      .push(MaterialPageRoute(builder: (_) => RideDetailsPage(offer: offer)));
 
   @override
   Widget build(BuildContext context) {
@@ -327,8 +315,8 @@ class _OffersPageState extends State<OffersPage> {
       backgroundColor: MooviColors2.chipGrey,
       body: Stack(children: [
         GoogleMap(
-          initialCameraPosition:
-              CameraPosition(target: _driverLocation ?? defaultMapCenter(), zoom: 13),
+          initialCameraPosition: CameraPosition(
+              target: _driverLocation ?? defaultMapCenter(), zoom: 13),
           style: _mapStyle,
           zoomControlsEnabled: false,
           myLocationEnabled: true,
@@ -338,14 +326,16 @@ class _OffersPageState extends State<OffersPage> {
           onMapCreated: (ctrl) => _mapController = ctrl,
         ),
         Positioned.fill(
-          child: _isOnline ? _ridesList(listPadding) : _offlinePanel(listPadding),
+          child:
+              _isOnline ? _ridesList(listPadding) : _offlinePanel(listPadding),
         ),
         // En-tête : EN LIGNE, retour, avatar.
         SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
             child: Row(children: [
-              OnlineChip(online: _isOnline, busy: _switching, onTap: _toggleOnline),
+              OnlineChip(
+                  online: _isOnline, busy: _switching, onTap: _toggleOnline),
               const Spacer(),
               RoundOrangeButton(
                 icon: Icons.arrow_back_rounded,
@@ -366,7 +356,8 @@ class _OffersPageState extends State<OffersPage> {
     return ValueListenableBuilder<WalletInfo?>(
       valueListenable: _wallet,
       builder: (context, w, _) {
-        if (w == null || (!w.isBlocked && !w.isLow)) return const SizedBox.shrink();
+        if (w == null || (!w.isBlocked && !w.isLow))
+          return const SizedBox.shrink();
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: WalletAlertBanner(
@@ -485,8 +476,8 @@ class _InfoCard extends StatelessWidget {
           Container(
             width: 46,
             height: 46,
-            decoration:
-                const BoxDecoration(color: MooviColors2.peach, shape: BoxShape.circle),
+            decoration: const BoxDecoration(
+                color: MooviColors2.peach, shape: BoxShape.circle),
             child: loading
                 ? const Padding(
                     padding: EdgeInsets.all(13),
@@ -497,8 +488,11 @@ class _InfoCard extends StatelessWidget {
           ),
           const SizedBox(width: 14),
           Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title,
+                  style: const TextStyle(
+                      fontSize: 15, fontWeight: FontWeight.w600)),
               const SizedBox(height: 2),
               Text(text, style: MooviText.muted.copyWith(fontSize: 12.5)),
             ]),
@@ -527,17 +521,23 @@ class OfferCard extends StatelessWidget {
             color: Colors.white,
             borderRadius: BorderRadius.circular(24),
             boxShadow: const [
-              BoxShadow(color: Color(0x1F000000), blurRadius: 20, offset: Offset(0, 8)),
+              BoxShadow(
+                  color: Color(0x1F000000),
+                  blurRadius: 20,
+                  offset: Offset(0, 8)),
             ],
           ),
           padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
               VehicleTypeChip(isMoto: offer.isMoto),
               const Spacer(),
               Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
                 MonoLabel(offer.priceLabel,
-                    size: 9.5, weight: FontWeight.w700, color: MooviColors2.ink),
+                    size: 9.5,
+                    weight: FontWeight.w700,
+                    color: MooviColors2.ink),
                 const SizedBox(height: 2),
                 Text(
                   offer.money(offer.price),
@@ -570,7 +570,8 @@ class OfferCard extends StatelessWidget {
                   child: FittedBox(
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerRight,
-                    child: MooviEstimateChip(offer.mooviPrice, currency: offer.currency),
+                    child: MooviEstimateChip(offer.mooviPrice,
+                        currency: offer.currency),
                   ),
                 ),
             ]),
@@ -583,7 +584,8 @@ class OfferCard extends StatelessWidget {
   Widget _stat(String label, String value) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          MonoLabel(label, size: 9, weight: FontWeight.w700, color: MooviColors2.orange),
+          MonoLabel(label,
+              size: 9, weight: FontWeight.w700, color: MooviColors2.orange),
           const SizedBox(height: 3),
           Text(value,
               style: const TextStyle(

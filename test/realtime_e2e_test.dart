@@ -39,14 +39,15 @@ class Peer {
   Future<void> login(String phone) async {
     final s = await call('POST', '/api/auth/otp/send', {'phoneNumber': phone});
     final v = await call('POST', '/api/auth/otp/verify',
-        {'phoneNumber': phone, 'code': s['debugOtp']});
+        {'phoneNumber': phone, 'code': s['debugOtp'], 'acceptTerms': true});
     token = v['accessToken'] as String;
   }
 }
 
 Future<void> appLogin(String phone) async {
   await AuthService.instance.sendOTP(phone);
-  await AuthService.instance.verifyOTPOrThrow(AuthService.instance.lastDebugOtp!);
+  await AuthService.instance
+      .verifyOTPOrThrow(AuthService.instance.lastDebugOtp!, acceptTerms: true);
   await waitConnected(true);
 }
 

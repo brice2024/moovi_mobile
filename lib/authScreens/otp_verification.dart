@@ -29,12 +29,16 @@ class Otpverification extends StatefulWidget {
   final String? firstName;
   final String? lastName;
 
+  /// Code de parrainage saisi à l'inscription (facultatif).
+  final String? referralCode;
+
   const Otpverification({
     super.key,
     required this.phoneNumber,
     required this.countryCode,
     this.firstName,
     this.lastName,
+    this.referralCode,
   });
 
   @override
@@ -142,7 +146,8 @@ class _OtpverificationState extends State<Otpverification> {
     });
     _startTimer(AuthService.instance.resendCooldownSeconds);
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Un nouveau code vous a été envoyé')),
+      const SnackBar(
+          content: Text('Un nouveau code vous a été envoyé par SMS')),
     );
   }
 
@@ -221,6 +226,7 @@ class _OtpverificationState extends State<Otpverification> {
         acceptTerms: true,
         firstName: widget.firstName,
         lastName: widget.lastName,
+        referralCode: widget.referralCode,
       );
     } catch (e) {
       error = authErrorMessage(e);
@@ -370,7 +376,7 @@ class _OtpverificationState extends State<Otpverification> {
                     children: [
                       Text(
                         'Saisissez le code de vérification à $_codeLength '
-                        'chiffres envoyé à votre numéro de téléphone',
+                        'chiffres envoyé par SMS à votre numéro de téléphone',
                         style: MooviText.body.copyWith(
                           color: MooviColors2.action,
                           fontSize: 20,

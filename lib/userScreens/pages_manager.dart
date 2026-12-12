@@ -8,6 +8,8 @@ import 'package:moovi/services/session.dart';
 import 'package:moovi/userScreens/map_page.dart';
 import 'package:moovi/userScreens/profil/profile_page.dart';
 
+import '../services/driver_presence.dart';
+import '../widgets/driver_availability.dart';
 import '../widgets/user_bottom_nav_bar.dart';
 import 'history/history.dart';
 
@@ -117,8 +119,7 @@ class _PagesmanagerState extends State<Pagesmanager> {
           onBack: () => _select(_Tab.home),
           // « Voir détails » du wallet (maquette 94) : bascule sur l'onglet
           // SOLDE au lieu d'ouvrir le wallet en plein écran.
-          onOpenWallet:
-              _isDriver == true ? () => _select(_Tab.wallet) : null,
+          onOpenWallet: _isDriver == true ? () => _select(_Tab.wallet) : null,
         );
     }
   }
@@ -151,24 +152,39 @@ class _PagesmanagerState extends State<Pagesmanager> {
   Widget _buildScaffold(List<_Tab> tabs, _Tab current) {
     return Scaffold(
       resizeToAvoidBottomInset: false,
-      body: Stack(
-        children: [
-          IndexedStack(
-            index: _stackOrder.indexOf(current),
-            children: [for (final tab in _stackOrder) _buildTab(tab)],
-          ),
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: CustomNavbar(
-              items: [for (final tab in tabs) _items[tab]!],
-              selectedIndex: tabs.indexOf(current),
-              onItemSelected: (i) => _select(tabs[i]),
+      body: Column(children: [
+        // Chauffeur en ligne depuis la partie passager : bandeau permanent.
+        const DriverOnlineBar(),
+        Expanded(
+          child: ValueListenableBuilder<bool>(
+            valueListenable: DriverPresence.instance.online,
+            // Le bandeau occupe déjà la marge du haut (barre d'état).
+            builder: (context, online, child) => MediaQuery.removePadding(
+              context: context,
+              removeTop: online,
+              child: child!,
+            ),
+            child: Stack(
+              children: [
+                IndexedStack(
+                  index: _stackOrder.indexOf(current),
+                  children: [for (final tab in _stackOrder) _buildTab(tab)],
+                ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: CustomNavbar(
+                    items: [for (final tab in tabs) _items[tab]!],
+                    selectedIndex: tabs.indexOf(current),
+                    onItemSelected: (i) => _select(tabs[i]),
+                  ),
+                ),
+              ],
             ),
           ),
-        ],
-      ),
+        ),
+      ]),
     );
   }
 }

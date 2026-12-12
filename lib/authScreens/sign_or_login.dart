@@ -12,15 +12,6 @@ import '../services/api_client.dart';
 import '../services/auth.dart';
 import 'otp_verification.dart';
 
-/// Connexion par code de vérification (OTP).
-///
-/// TEMPORAIRE : `false` tant que l'envoi des codes (WAHA) n'est pas en place,
-/// pour la validation Play Store / App Store. La connexion se fait alors par
-/// numéro seul (`/api/auth/phone-login`, à activer sur le serveur avec
-/// PHONE_LOGIN_WITHOUT_OTP=true). Pour réactiver l'OTP : passer à `true`,
-/// publier la nouvelle version, puis mettre PHONE_LOGIN_WITHOUT_OTP=false.
-const bool kOtpEnabled = false;
-
 const String _termsUrl = 'https://mooviride.com/terms';
 const String _privacyUrl = 'https://mooviride.com/privacy-policy';
 
@@ -48,6 +39,7 @@ class _SignorloginState extends State<Signorlogin> {
   final _phoneController = TextEditingController();
   final _firstNameController = TextEditingController();
   final _lastNameController = TextEditingController();
+  final _referralController = TextEditingController();
   final _phoneFocus = FocusNode();
 
   late final TapGestureRecognizer _termsTap = TapGestureRecognizer()
@@ -75,6 +67,7 @@ class _SignorloginState extends State<Signorlogin> {
     _phoneController.dispose();
     _firstNameController.dispose();
     _lastNameController.dispose();
+    _referralController.dispose();
     _phoneFocus.dispose();
     _termsTap.dispose();
     _privacyTap.dispose();
@@ -166,11 +159,8 @@ class _SignorloginState extends State<Signorlogin> {
     final fullNumber = _country.dialCode + national;
     final firstName = _signUp ? _firstNameController.text.trim() : null;
     final lastName = _signUp ? _lastNameController.text.trim() : null;
-
-    if (!kOtpEnabled) {
-      await _loginWithoutOtp(fullNumber, firstName, lastName);
-      return;
-    }
+    final referral =
+        _signUp ? _referralController.text.trim().toUpperCase() : '';
 
     setState(() => _sending = true);
     try {
@@ -196,32 +186,10 @@ class _SignorloginState extends State<Signorlogin> {
           countryCode: _country.dialCode,
           firstName: firstName,
           lastName: lastName,
+          referralCode: referral.isEmpty ? null : referral,
         ),
       ),
     );
-  }
-
-  /// Connexion par numéro seul (temporaire, voir [kOtpEnabled]).
-  ///
-  /// Une fois connecté, l'AuthWrapper remplace cet écran par « Numéro de
-  /// téléphone vérifié » (maquette 27), qui demande le nom si besoin puis
-  /// ouvre l'accueil.
-  Future<void> _loginWithoutOtp(
-      String fullNumber, String? firstName, String? lastName) async {
-    final messenger = ScaffoldMessenger.of(context);
-    setState(() => _sending = true);
-    try {
-      await AuthService.instance.phoneLogin(
-        fullNumber,
-        firstName: firstName,
-        lastName: lastName,
-        acceptTerms: true,
-      );
-    } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text(authErrorMessage(e))));
-    } finally {
-      if (mounted) setState(() => _sending = false);
-    }
   }
 
   // ------------------------------------------------------------------- UI
@@ -283,6 +251,17 @@ class _SignorloginState extends State<Signorlogin> {
             autofillHints: const [AutofillHints.familyName],
             style: _fieldText,
             decoration: _boxDecoration('Nom (facultatif)'),
+          ),
+          const SizedBox(height: 12),
+          // Code d'un parrain : les deux reçoivent un bonus à la première
+          // course payée du filleul (POST /api/auth/otp/verify, referralCode).
+          TextField(
+            controller: _referralController,
+            enabled: !_sending,
+            textCapitalization: TextCapitalization.characters,
+            textInputAction: TextInputAction.next,
+            style: _fieldText,
+            decoration: _boxDecoration('Code de parrainage (facultatif)'),
           ),
         ],
       ),

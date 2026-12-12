@@ -8,6 +8,7 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 import '../../functions.dart';
 import '../../services/api_client.dart';
 import '../../services/contact_service.dart';
+import '../../services/driver_presence.dart';
 import '../../services/driver_service.dart';
 import '../../services/itinéraire/directions_service.dart';
 import '../../theme/moovi_countries.dart';
@@ -97,6 +98,7 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
     loadLightMapStyle().then((s) {
       if (mounted) setState(() => _mapStyle = s);
     });
+    DriverPresence.openActiveRideId = widget.offer.id;
     // Position transmise au passager pendant toute la course.
     DriverService.instance.startLocationHeartbeat();
     _listenToRide();
@@ -146,6 +148,9 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
 
   @override
   void dispose() {
+    if (DriverPresence.openActiveRideId == widget.offer.id) {
+      DriverPresence.openActiveRideId = null;
+    }
     _rideSub?.cancel();
     _positionTimer?.cancel();
     _alwaysOnline.dispose();

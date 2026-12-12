@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:moovi/theme/app_theme.dart';
 import 'services/auth.dart';
+import 'services/driver_presence.dart';
 import 'services/local_notifications.dart';
 import 'services/messaging_service.dart';
 import 'services/push_service.dart';
@@ -24,6 +25,9 @@ void main() async {
   await LocalNotifications.instance.init();
   // Jeton FCM enregistré auprès de l'API une fois connecté.
   PushService.instance.init();
+  // Disponibilité chauffeur utilisable depuis tout l'écran (pas seulement
+  // l'espace chauffeur).
+  DriverPresence.instance.init();
   runApp(const MyApp());
 }
 

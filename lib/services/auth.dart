@@ -9,7 +9,7 @@ import 'push_service.dart';
 import 'session.dart';
 
 /// Authentification via l'API Moovi : numéro de téléphone + code OTP
-/// (WhatsApp/SMS), puis jetons JWT (accès + rafraîchissement).
+/// reçu par SMS, puis jetons JWT (accès + rafraîchissement).
 class AuthService {
   AuthService._() {
     ApiClient.instance.onSessionExpired = () {
@@ -33,7 +33,7 @@ class AuthService {
   int resendCooldownSeconds = 30;
 
   /// Vrai quand la session vient d'une connexion lancée depuis les écrans
-  /// d'authentification ([verifyOTPOrThrow], [phoneLogin]) et non d'une
+  /// d'authentification ([verifyOTPOrThrow]) et non d'une
   /// restauration (ex. `refreshProfile` tardif de [restoreSession]).
   bool _freshLogin = false;
 
@@ -78,7 +78,7 @@ class AuthService {
   /// Met à jour l'utilisateur courant à partir d'une réponse de l'API.
   AppUser updateUserFromJson(Map<String, dynamic> json) => _setUser(json);
 
-  /// Demande l'envoi d'un code OTP (WhatsApp via WAHA côté API).
+  /// Demande l'envoi d'un code OTP par SMS (agrégateur Infobip côté API).
   Future<void> sendOTP(String phoneNumber) async {
     _pendingPhone = phoneNumber;
     final data = await ApiClient.instance.request('POST', '/api/auth/otp/send',
@@ -101,47 +101,25 @@ class AuthService {
     bool acceptTerms = false,
     String? firstName,
     String? lastName,
+    String? referralCode,
   }) async {
     if (_pendingPhone == null) {
       throw const ApiException(
           'Aucun code demandé pour ce numéro.', 400, 'NO_PENDING_OTP');
     }
     return _apply(
-      await ApiClient.instance.request('POST', '/api/auth/otp/verify',
-          authenticated: false,
-          body: {
-            'phoneNumber': _pendingPhone,
-            'code': code,
-            'acceptTerms': acceptTerms,
-          }),
+      await ApiClient.instance
+          .request('POST', '/api/auth/otp/verify', authenticated: false, body: {
+        'phoneNumber': _pendingPhone,
+        'code': code,
+        'acceptTerms': acceptTerms,
+        // Code d'un parrain, pris en compte à la création du compte.
+        if (referralCode != null && referralCode.isNotEmpty)
+          'referralCode': referralCode,
+      }),
       firstName: firstName,
       lastName: lastName,
     );
-  }
-
-  /// TEMPORAIRE (validation des stores) : connexion par numéro seul, sans
-  /// code de vérification (`POST /api/auth/phone-login`). Refusée par l'API
-  /// si PHONE_LOGIN_WITHOUT_OTP n'est pas activé sur le serveur.
-  ///
-  /// [acceptTerms] est obligatoire côté API pour créer un compte (sinon 422
-  /// `TERMS_REQUIRED`). [firstName] / [lastName] : mode « Créer un compte » ;
-  /// le nom n'est envoyé que s'il est renseigné (chaîne vide refusée).
-  Future<AppUser> phoneLogin(
-    String phoneNumber, {
-    String? firstName,
-    String? lastName,
-    bool acceptTerms = false,
-  }) async {
-    final first = firstName?.trim() ?? '';
-    final last = lastName?.trim() ?? '';
-    return _apply(await ApiClient.instance.request('POST', '/api/auth/phone-login',
-        authenticated: false,
-        body: {
-          'phoneNumber': phoneNumber,
-          'acceptTerms': acceptTerms,
-          if (first.isNotEmpty) 'firstName': first,
-          if (last.isNotEmpty) 'lastName': last,
-        }));
   }
 
   Future<bool> verifyOTP(String code, {bool acceptTerms = false}) async {
@@ -155,9 +133,11 @@ class AuthService {
 
   /// Enregistre le prénom (obligatoire) et le nom (facultatif) de
   /// l'utilisateur connecté (`PATCH /api/users/me`).
-  Future<AppUser> updateName({required String firstName, String? lastName}) async {
+  Future<AppUser> updateName(
+      {required String firstName, String? lastName}) async {
     final last = lastName?.trim() ?? '';
-    final data = await ApiClient.instance.request('PATCH', '/api/users/me', body: {
+    final data =
+        await ApiClient.instance.request('PATCH', '/api/users/me', body: {
       'firstName': firstName.trim(),
       // Le nom est facultatif : une chaîne vide est refusée par l'API (422).
       if (last.isNotEmpty) 'lastName': last,
@@ -183,7 +163,8 @@ class AuthService {
     if (first.isNotEmpty && !hasName) {
       try {
         final last = lastName?.trim() ?? '';
-        final res = await ApiClient.instance.request('PATCH', '/api/users/me', body: {
+        final res =
+            await ApiClient.instance.request('PATCH', '/api/users/me', body: {
           'firstName': first,
           if (last.isNotEmpty) 'lastName': last,
         });
