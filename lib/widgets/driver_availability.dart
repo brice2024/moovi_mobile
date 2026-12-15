@@ -1,9 +1,12 @@
+import 'dart:async';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../driversScreens/wallet/driver_wallet_page.dart';
 import '../services/api_client.dart';
 import '../services/driver_presence.dart';
+import '../services/realtime_service.dart';
 
 const _green = Color(0xFF2E7D32);
 
@@ -94,8 +97,48 @@ class DriverAvailabilityCard extends StatelessWidget {
 }
 
 /// Bandeau en haut de l'accueil tant que le chauffeur est en ligne.
-class DriverOnlineBar extends StatelessWidget {
+class DriverOnlineBar extends StatefulWidget {
   const DriverOnlineBar({super.key});
+
+  @override
+  State<DriverOnlineBar> createState() => _DriverOnlineBarState();
+}
+
+/// Bandeau « disponible » de l'accueil : il reprend aussi la dernière notice
+/// « zone d'affluence » (30 min), pour que le chauffeur la voie hors de
+/// l'espace chauffeur.
+class _DriverOnlineBarState extends State<DriverOnlineBar> {
+  static const _hotZoneLifetime = Duration(minutes: 30);
+  StreamSubscription<RealtimeEvent>? _sub;
+  String? _hotZone;
+  DateTime? _hotZoneAt;
+
+  @override
+  void initState() {
+    super.initState();
+    _sub = RealtimeService.instance
+        .on(const {'notification:new'})
+        .where((e) => e.data['type'] == 'demand_zone')
+        .listen((e) {
+      if (!mounted) return;
+      setState(() {
+        _hotZone = e.data['title']?.toString() ?? 'Forte affluence à proximité';
+        _hotZoneAt = DateTime.now();
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    super.dispose();
+  }
+
+  String? get _activeHotZone {
+    final at = _hotZoneAt;
+    if (_hotZone == null || at == null) return null;
+    return DateTime.now().difference(at) < _hotZoneLifetime ? _hotZone : null;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -104,6 +147,7 @@ class DriverOnlineBar extends StatelessWidget {
       valueListenable: presence.online,
       builder: (context, online, _) {
         if (!online) return const SizedBox.shrink();
+        final hotZone = _activeHotZone;
         return Material(
           color: _green,
           child: SafeArea(
@@ -113,16 +157,22 @@ class DriverOnlineBar extends StatelessWidget {
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 6, 4, 6),
                 child: Row(children: [
-                  const Icon(Icons.circle, color: Color(0xFFB4F105), size: 10),
+                  hotZone == null
+                      ? const Icon(Icons.circle, color: Color(0xFFB4F105), size: 10)
+                      : const Icon(Icons.local_fire_department_rounded,
+                          color: Color(0xFFFFB74D), size: 18),
                   const SizedBox(width: 8),
-                  const Expanded(
-                    child: Text('Vous êtes disponible pour des courses',
-                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13)),
+                  Expanded(
+                    child: Text(
+                        hotZone ?? 'Vous êtes disponible pour des courses',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13)),
                   ),
                   TextButton(
                     onPressed: presence.openDriverSpace,
                     style: TextButton.styleFrom(foregroundColor: Colors.white),
-                    child: const Text('Courses'),
+                    child: Text(hotZone == null ? 'Courses' : 'Voir'),
                   ),
                   TextButton(
                     onPressed: () => _toggle(context, false),

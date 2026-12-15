@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../services/api_client.dart';
+import '../services/driver_presence.dart';
 import '../services/realtime_service.dart';
 import '../services/session.dart';
 import 'notifications_page.dart';
@@ -58,6 +59,11 @@ class InAppNotifications {
     // Nouvelle course (chauffeur) : l'application revient simplement au
     // premier plan, sur la liste des courses déjà affichée.
     if (type == 'ride_new') return;
+    // Zone d'affluence : l'espace chauffeur montre la zone et « Y aller ».
+    if (type == 'demand_zone') {
+      DriverPresence.instance.openDriverSpace();
+      return;
+    }
     // Nouveau message : ouvrir directement la discussion de la course.
     if (type == 'ride_message' && rideId != null) {
       unawaited(_openChat(rideId));

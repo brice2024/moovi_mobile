@@ -6,8 +6,10 @@ import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 
 import '../../services/api_client.dart';
+import '../../services/demand_service.dart';
 import '../../services/driver_presence.dart';
 import '../../services/driver_service.dart';
+import '../../widgets/demand_zone_banner.dart';
 import '../../services/realtime_service.dart';
 import '../../theme/moovi_tokens.dart';
 import '../driver_docs_verification_page.dart';
@@ -91,6 +93,37 @@ class _OffersPageState extends State<OffersPage> {
 
   final _presence = DriverPresence.instance;
 
+  /// Zones d'affluence (clients nombreux, peu de chauffeurs) : affichées sur
+  /// la carte et en notice tant que le chauffeur est en ligne.
+  List<DemandZone> _zones = const [];
+  Timer? _zonesTimer;
+  StreamSubscription<RealtimeEvent>? _zoneNoticeSub;
+
+  Future<void> _refreshZones() async {
+    if (!_isOnline) {
+      if (_zones.isNotEmpty && mounted) setState(() => _zones = const []);
+      return;
+    }
+    try {
+      final zones = await DemandService.instance.zonesNear(_driverLocation);
+      if (mounted && _isOnline) setState(() => _zones = zones);
+    } catch (_) {
+      // Réseau : on garde les dernières zones connues.
+    }
+  }
+
+  Set<Circle> get _zoneCircles => {
+        for (final z in _zones)
+          Circle(
+            circleId: CircleId(z.id),
+            center: z.center,
+            radius: z.radiusMeters,
+            fillColor: z.color.withValues(alpha: 0.18),
+            strokeColor: z.color.withValues(alpha: 0.7),
+            strokeWidth: 2,
+          ),
+      };
+
   /// L'état « en ligne » vient du service global [DriverPresence] : il peut
   /// changer ailleurs (profil, bandeau de l'accueil, serveur). Une offre
   /// acceptée ouvre la course active depuis ce service, où que l'on soit.
@@ -102,6 +135,7 @@ class _OffersPageState extends State<OffersPage> {
       _setOnlineState(online);
       _rides = online ? _newRidesStream() : null;
     });
+    _refreshZones();
   }
 
   @override
@@ -110,6 +144,14 @@ class _OffersPageState extends State<OffersPage> {
     _presence.offersPageVisible = true;
     _setOnlineState(_presence.online.value);
     _presence.online.addListener(_onPresenceChanged);
+    // Zones d'affluence : rafraîchies chaque minute, et dès qu'une notice
+    // « zone d'affluence » arrive.
+    _zonesTimer =
+        Timer.periodic(const Duration(seconds: 60), (_) => _refreshZones());
+    _zoneNoticeSub = RealtimeService.instance
+        .on(const {'notification:new'})
+        .where((e) => e.data['type'] == 'demand_zone')
+        .listen((_) => _refreshZones());
     loadLightMapStyle().then((s) {
       if (mounted) setState(() => _mapStyle = s);
     });
@@ -149,6 +191,8 @@ class _OffersPageState extends State<OffersPage> {
   void dispose() {
     _offlineSub?.cancel();
     _presence.online.removeListener(_onPresenceChanged);
+    _zonesTimer?.cancel();
+    _zoneNoticeSub?.cancel();
     _presence.offersPageVisible = false;
     _walletSub?.cancel();
     _wallet.dispose();
@@ -201,6 +245,7 @@ class _OffersPageState extends State<OffersPage> {
         _rides = _newRidesStream();
       });
     }
+    _refreshZones();
   }
 
   Future<void> _initDriverLocation() async {
@@ -324,6 +369,7 @@ class _OffersPageState extends State<OffersPage> {
           mapToolbarEnabled: false,
           compassEnabled: false,
           onMapCreated: (ctrl) => _mapController = ctrl,
+          circles: _isOnline ? _zoneCircles : const <Circle>{},
         ),
         Positioned.fill(
           child:
@@ -406,6 +452,7 @@ class _OffersPageState extends State<OffersPage> {
           padding: padding,
           children: [
             _walletWarning(),
+            DemandZoneBanner(zones: _zones),
             if (state != null) state,
             for (final offer in offers) ...[
               OfferCard(offer: offer, onTap: () => _openRide(offer)),

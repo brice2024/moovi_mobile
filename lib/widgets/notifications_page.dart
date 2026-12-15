@@ -5,6 +5,7 @@ import 'package:moovi/widgets/moovi_scaffold.dart' show MooviHeader;
 import '../driversScreens/driver_docs_verification_page.dart';
 import '../driversScreens/wallet/driver_wallet_page.dart';
 import '../services/api_client.dart';
+import '../services/driver_presence.dart';
 import '../services/messaging_service.dart';
 import '../theme/moovi_tokens.dart';
 
@@ -41,6 +42,8 @@ class _NotificationsPageState extends State<NotificationsPage> {
       case 'ride_cancelled':
       case 'ride_expired':
         return Icons.cancel_rounded;
+      case 'demand_zone':
+        return Icons.local_fire_department_rounded;
       default:
         return Icons.directions_car_rounded;
     }
@@ -62,6 +65,10 @@ class _NotificationsPageState extends State<NotificationsPage> {
     if (id != null && n['isRead'] != true && !_readLocally.contains(id)) {
       setState(() => _readLocally.add(id));
       MessagingService.instance.markRead(id).catchError((_) {});
+    }
+    if (n['type'] == 'demand_zone') {
+      DriverPresence.instance.openDriverSpace();
+      return;
     }
     final Widget? page = switch (n['type']?.toString()) {
       'document_reviewed' ||
