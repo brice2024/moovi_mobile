@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -8,7 +9,7 @@ import 'auth.dart';
 import 'api_client.dart';
 import 'realtime_service.dart';
 
-/// Les 5 pièces du dossier chauffeur (voiture et moto), dans l'ordre
+/// Les 5 pièces du dossier chauffeur (voiture, confort et moto), dans l'ordre
 /// d'affichage : `POST /api/drivers/me/documents/<type>`.
 const List<String> kDriverDocumentTypes = [
   'vehicle',
@@ -17,6 +18,41 @@ const List<String> kDriverDocumentTypes = [
   'license',
   'id_card',
 ];
+
+/// Courses disponibles (`GET /api/rides/available`) : la liste elle-même,
+/// plus [locationRequired] quand l'API ne connaît pas la position du
+/// chauffeur (liste vide) et le [message] éventuel de l'API.
+class AvailableRides extends ListBase<Map<String, dynamic>> {
+  AvailableRides(this._rides, {this.locationRequired = false, this.message});
+
+  factory AvailableRides.fromApi(Map<String, dynamic> data) => AvailableRides(
+        [
+          for (final r in (data['rides'] as List? ?? const []))
+            if (r is Map) Map<String, dynamic>.from(r),
+        ],
+        locationRequired: data['locationRequired'] == true,
+        message: data['message']?.toString(),
+      );
+
+  final List<Map<String, dynamic>> _rides;
+
+  /// Position du chauffeur inconnue : activer la localisation.
+  final bool locationRequired;
+  final String? message;
+
+  @override
+  int get length => _rides.length;
+
+  @override
+  set length(int value) => _rides.length = value;
+
+  @override
+  Map<String, dynamic> operator [](int index) => _rides[index];
+
+  @override
+  void operator []=(int index, Map<String, dynamic> value) =>
+      _rides[index] = value;
+}
 
 /// Accès chauffeur & courses via l'API Moovi (remplace Firestore).
 ///
@@ -60,7 +96,9 @@ class DriverService {
   }
 
   /// Inscription / mise à jour du véhicule (`POST /api/drivers/register`) :
-  /// type (voiture | moto), marque, modèle, couleur et plaque. Les pièces du
+  /// type (voiture | confort | moto), marque, modèle, couleur et plaque.
+  /// Sert aussi à changer de véhicule : l'API met alors le chauffeur hors
+  /// ligne et repasse son dossier en validation. Les pièces du
   /// dossier sont envoyées ensuite, une par une, depuis l'écran
   /// « Vérification Chauffeur » ([uploadDocument]) ; [documents] reste
   /// optionnel.
@@ -130,22 +168,40 @@ class DriverService {
 
   Timer? _heartbeat;
 
+  /// Dernière position GPS du chauffeur (flux de position du mode chauffeur
+  /// ou dernier envoi du heartbeat), null tant qu'aucun fix n'est connu.
+  /// Écoutée par l'espace chauffeur (distances, tri, zones d'affluence).
+  final position = ValueNotifier<Position?>(null);
+
+  /// Vrai tant que la position est partagée (heartbeat actif).
+  bool get isSharingLocation => _heartbeat != null;
+
   /// Passe le chauffeur en ligne / hors ligne (`PUT /api/drivers/me/availability`).
-  /// Lève [ApiException] (ex. `WALLET_BLOCKED`, `DRIVER_NOT_VERIFIED`).
+  /// Sans fix GPS, [latitude] / [longitude] restent null : l'API accepte une
+  /// disponibilité sans coordonnées (jamais une position inventée).
+  /// Lève [ApiException] (ex. `WALLET_BLOCKED`, `DRIVER_NOT_VERIFIED`,
+  /// `COUNTRY_CLOSED`).
+  ///
+  /// [manageHeartbeat] : démarre / arrête aussi le partage de position
+  /// (false quand l'appelant le gère, ex. [DriverPresence] qui ne l'arrête
+  /// jamais pendant une course).
   Future<Map<String, dynamic>> setAvailability({
     required bool isOnline,
     double? latitude,
     double? longitude,
+    bool manageHeartbeat = true,
   }) async {
     final data = await _api.request('PUT', '/api/drivers/me/availability', body: {
       'isAvailable': isOnline,
       if (latitude != null) 'latitude': latitude,
       if (longitude != null) 'longitude': longitude,
     });
-    if (isOnline) {
-      startLocationHeartbeat();
-    } else {
-      stopLocationHeartbeat();
+    if (manageHeartbeat) {
+      if (isOnline) {
+        startLocationHeartbeat();
+      } else {
+        stopLocationHeartbeat();
+      }
     }
     return data;
   }
@@ -188,6 +244,7 @@ class DriverService {
             ? last
             : await Geolocator.getCurrentPosition()
                 .timeout(const Duration(seconds: 8));
+        if (!fresh) _setPosition(pos);
         await updateLocation(pos.latitude, pos.longitude, heading: pos.heading);
       } catch (e) {
         debugPrint('Position chauffeur non envoyée : $e');
@@ -200,6 +257,11 @@ class DriverService {
 
   Position? _lastPosition;
   StreamSubscription<Position>? _positionSub;
+
+  void _setPosition(Position pos) {
+    _lastPosition = pos;
+    position.value = pos;
+  }
 
   void _startBackgroundPositionStream() {
     if (_positionSub != null) return;
@@ -231,7 +293,7 @@ class DriverService {
       return;
     }
     _positionSub = Geolocator.getPositionStream(locationSettings: settings).listen(
-      (pos) => _lastPosition = pos,
+      _setPosition,
       onError: (Object e) {
         debugPrint('Flux de position interrompu : $e');
         _positionSub?.cancel();
@@ -246,6 +308,16 @@ class DriverService {
     _positionSub?.cancel();
     _positionSub = null;
     _lastPosition = null;
+    // [position] garde la dernière valeur connue : utile à l'affichage
+    // (carte, zones) même hors ligne.
+  }
+
+  /// Mémorise une position obtenue ailleurs (ex. espace chauffeur).
+  void rememberPosition(Position pos) {
+    final current = position.value;
+    if (current == null || !pos.timestamp.isBefore(current.timestamp)) {
+      position.value = pos;
+    }
   }
 
   // ───────────────────────────────────────────────────────────────────────
@@ -253,22 +325,29 @@ class DriverService {
   // ───────────────────────────────────────────────────────────────────────
 
   /// Courses en recherche à proximité, filtrées selon le véhicule du chauffeur.
-  Future<List<Map<String, dynamic>>> getAvailableRides(
+  /// Sans position connue de l'API, la liste est vide et
+  /// [AvailableRides.locationRequired] vaut true.
+  Future<AvailableRides> getAvailableRides(
       {double? latitude, double? longitude}) async {
     final data = await _api.request('GET', '/api/rides/available', query: {
       'lat': latitude,
       'lng': longitude,
     });
-    return _list(data['rides']);
+    return AvailableRides.fromApi(data);
   }
 
   /// Nouvelles courses (`ride:new`) et courses retirées (prises, annulées,
-  /// expirées) en temps réel.
-  Stream<List<Map<String, dynamic>>> availableRidesStream(
-          {double? Function()? latitude, double? Function()? longitude}) =>
+  /// expirées) en temps réel. [latitude] / [longitude] sont relues à chaque
+  /// chargement (position la plus récente) ; [refresh] force un rechargement
+  /// (ex. le chauffeur s'est déplacé).
+  Stream<AvailableRides> availableRidesStream(
+          {double? Function()? latitude,
+          double? Function()? longitude,
+          LiveRefresh? refresh}) =>
       liveApi(
         () => getAvailableRides(
             latitude: latitude?.call(), longitude: longitude?.call()),
+        refresh: refresh,
         events: const {
           'ride:new',
           'ride:taken',

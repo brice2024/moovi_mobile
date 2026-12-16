@@ -13,6 +13,8 @@ class MooviCountry {
     required this.dialCode,
     required this.currency,
     required this.mobileMoney,
+    required this.priceSteps,
+    this.trunkZero = false,
   });
 
   /// Code ISO alpha-2 (ex. « TG »), utilisé par le sélecteur d'indicatif.
@@ -30,28 +32,39 @@ class MooviCountry {
 
   /// Recharge / paiement Mobile Money disponible dans ce pays.
   final bool mobileMoney;
+
+  /// Pas d'augmentation rapide d'un prix négocié par le chauffeur, dans la
+  /// monnaie du pays (dirham : petits montants).
+  final List<int> priceSteps;
+
+  /// Numéros nationaux écrits avec un « 0 » en tête qui ne fait pas partie
+  /// du numéro international (Maroc : 06… → +212 6…). Au Gabon, le 0 fait
+  /// partie du numéro ; au Togo et au Sénégal, il n'y en a pas.
+  final bool trunkZero;
 }
 
-const List<MooviCountry> kMooviCountries = [
-  MooviCountry(
-      iso2: 'TG', iso3: 'TGO', name: 'Togo', dialCode: '+228',
-      currency: 'XOF', mobileMoney: true),
-  MooviCountry(
-      iso2: 'GA', iso3: 'GAB', name: 'Gabon', dialCode: '+241',
-      currency: 'XAF', mobileMoney: true),
-  MooviCountry(
-      iso2: 'SN', iso3: 'SEN', name: 'Sénégal', dialCode: '+221',
-      currency: 'XOF', mobileMoney: true),
-  MooviCountry(
-      iso2: 'MA', iso3: 'MAR', name: 'Maroc', dialCode: '+212',
-      currency: 'MAD', mobileMoney: false),
-];
+const MooviCountry kTogo = MooviCountry(
+    iso2: 'TG', iso3: 'TGO', name: 'Togo', dialCode: '+228',
+    currency: 'XOF', mobileMoney: true, priceSteps: [500, 1000, 2000]);
+
+const MooviCountry kGabon = MooviCountry(
+    iso2: 'GA', iso3: 'GAB', name: 'Gabon', dialCode: '+241',
+    currency: 'XAF', mobileMoney: true, priceSteps: [500, 1000, 2000]);
+
+const MooviCountry kSenegal = MooviCountry(
+    iso2: 'SN', iso3: 'SEN', name: 'Sénégal', dialCode: '+221',
+    currency: 'XOF', mobileMoney: true, priceSteps: [500, 1000, 2000]);
+
+/// Au Maroc : pas de Mobile Money (espèces ; wallet rechargé par l'admin).
+const MooviCountry kMaroc = MooviCountry(
+    iso2: 'MA', iso3: 'MAR', name: 'Maroc', dialCode: '+212',
+    currency: 'MAD', mobileMoney: false, priceSteps: [2, 5, 10],
+    trunkZero: true);
+
+const List<MooviCountry> kMooviCountries = [kTogo, kGabon, kSenegal, kMaroc];
 
 /// Pays proposé par défaut à l'écran de connexion.
-/// Au Maroc : pas de Mobile Money (espèces ; wallet rechargé par l'admin).
-const MooviCountry kDefaultCountry = MooviCountry(
-    iso2: 'MA', iso3: 'MAR', name: 'Maroc', dialCode: '+212',
-    currency: 'MAD', mobileMoney: false);
+const MooviCountry kDefaultCountry = kMaroc;
 
 /// Pays d'un numéro au format international (null si non pris en charge).
 MooviCountry? countryForPhone(String? phone) {
@@ -72,6 +85,23 @@ MooviCountry? countryForCode(String? code) {
   }
   return null;
 }
+
+/// Premier pays Moovi qui utilise la monnaie [currency] (XOF, XAF, MAD), null
+/// si aucun.
+MooviCountry? countryForCurrency(String? currency) {
+  if (currency == null) return null;
+  final c = currency.toUpperCase();
+  for (final country in kMooviCountries) {
+    if (country.currency == c) return country;
+  }
+  return null;
+}
+
+/// Pas d'augmentation rapide d'un prix dans la monnaie [currency] (à défaut,
+/// monnaie de l'utilisateur connecté).
+List<int> priceStepsFor([String? currency]) =>
+    (countryForCurrency(currency ?? currentCurrency()) ?? kDefaultCountry)
+        .priceSteps;
 
 /// Monnaie de l'utilisateur connecté : champ `currency` renvoyé par l'API,
 /// sinon pays du numéro de téléphone, sinon pays par défaut.

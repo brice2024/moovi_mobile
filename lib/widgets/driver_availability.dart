@@ -13,7 +13,17 @@ const _green = Color(0xFF2E7D32);
 Future<void> _toggle(BuildContext context, bool value) async {
   final messenger = ScaffoldMessenger.of(context);
   try {
-    await DriverPresence.instance.setOnline(value);
+    final result = await DriverPresence.instance.setOnline(value);
+    // Basculement déjà en cours ailleurs : aucun changement, aucun message.
+    if (result == null) return;
+    if (value && result['onRide'] == true) {
+      messenger.showSnackBar(const SnackBar(
+        content: Text('Course en cours : vous repasserez en ligne '
+            'automatiquement à la fin.'),
+        duration: Duration(seconds: 3),
+      ));
+      return;
+    }
     messenger.showSnackBar(SnackBar(
       content: Text(value
           ? 'Vous êtes disponible : les courses proches vous seront proposées.'
@@ -100,18 +110,22 @@ class DriverAvailabilityCard extends StatelessWidget {
 class DriverOnlineBar extends StatefulWidget {
   const DriverOnlineBar({super.key});
 
+  /// Durée d'affichage d'une notice « zone d'affluence ».
+  static const hotZoneLifetime = Duration(minutes: 30);
+
   @override
   State<DriverOnlineBar> createState() => _DriverOnlineBarState();
 }
 
 /// Bandeau « disponible » de l'accueil : il reprend aussi la dernière notice
-/// « zone d'affluence » (30 min), pour que le chauffeur la voie hors de
-/// l'espace chauffeur.
+/// « zone d'affluence » ([hotZoneLifetime]), pour que le chauffeur la voie
+/// hors de l'espace chauffeur. Un minuteur l'efface à expiration, et tout
+/// changement de disponibilité la remet à zéro.
 class _DriverOnlineBarState extends State<DriverOnlineBar> {
-  static const _hotZoneLifetime = Duration(minutes: 30);
   StreamSubscription<RealtimeEvent>? _sub;
   String? _hotZone;
-  DateTime? _hotZoneAt;
+  Timer? _hotZoneTimer;
+  final _presence = DriverPresence.instance;
 
   @override
   void initState() {
@@ -121,23 +135,27 @@ class _DriverOnlineBarState extends State<DriverOnlineBar> {
         .where((e) => e.data['type'] == 'demand_zone')
         .listen((e) {
       if (!mounted) return;
-      setState(() {
-        _hotZone = e.data['title']?.toString() ?? 'Forte affluence à proximité';
-        _hotZoneAt = DateTime.now();
-      });
+      _hotZoneTimer?.cancel();
+      _hotZoneTimer = Timer(DriverOnlineBar.hotZoneLifetime, _clearHotZone);
+      setState(() => _hotZone =
+          e.data['title']?.toString() ?? 'Forte affluence à proximité');
     });
+    _presence.online.addListener(_clearHotZone);
+  }
+
+  /// Notice expirée, ou chauffeur passé en ligne / hors ligne.
+  void _clearHotZone() {
+    _hotZoneTimer?.cancel();
+    _hotZoneTimer = null;
+    if (mounted && _hotZone != null) setState(() => _hotZone = null);
   }
 
   @override
   void dispose() {
     _sub?.cancel();
+    _hotZoneTimer?.cancel();
+    _presence.online.removeListener(_clearHotZone);
     super.dispose();
-  }
-
-  String? get _activeHotZone {
-    final at = _hotZoneAt;
-    if (_hotZone == null || at == null) return null;
-    return DateTime.now().difference(at) < _hotZoneLifetime ? _hotZone : null;
   }
 
   @override
@@ -147,7 +165,7 @@ class _DriverOnlineBarState extends State<DriverOnlineBar> {
       valueListenable: presence.online,
       builder: (context, online, _) {
         if (!online) return const SizedBox.shrink();
-        final hotZone = _activeHotZone;
+        final hotZone = _hotZone;
         return Material(
           color: _green,
           child: SafeArea(

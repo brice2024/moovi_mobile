@@ -2,6 +2,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../functions.dart';
+import '../../theme/moovi_countries.dart';
 import '../../theme/moovi_tokens.dart';
 import '../wallet/moovi_format.dart';
 import 'driver_theme.dart';
@@ -25,9 +27,17 @@ class _NegotiatePriceSheetState extends State<NegotiatePriceSheet> {
 
   RideOffer get offer => widget.offer;
 
-  /// Pas d'augmentation rapide selon la monnaie (dirham : petits montants).
-  List<int> get _steps =>
-      offer.currencyText == 'MAD' ? const [2, 5, 10] : const [500, 1000, 2000];
+  /// Pas d'augmentation rapide selon la monnaie de la course (table des
+  /// pays Moovi : dirham = petits montants).
+  List<int> get _steps => priceStepsFor(offer.currency);
+
+  /// « Maximum : 3 250 FCFA (130 % de l'estimation) », pourcentage calculé
+  /// à partir des montants de l'API (absent si incalculable).
+  String _maxLabel(int max) {
+    final percent = boundPercentLabel(max, offer.estimatedPrice);
+    return 'Maximum : ${offer.money(max)}'
+        '${percent == null ? '' : ' ($percent de l\'estimation)'}';
+  }
 
   @override
   void initState() {
@@ -210,7 +220,7 @@ class _NegotiatePriceSheetState extends State<NegotiatePriceSheet> {
             if (_max != null) ...[
               const SizedBox(height: 8),
               Text(
-                "Maximum : ${offer.money(_max!)} (130 % de l'estimation)",
+                _maxLabel(_max!),
                 textAlign: TextAlign.center,
                 style: const TextStyle(fontSize: 12.5, color: MooviColors2.textGrey),
               ),

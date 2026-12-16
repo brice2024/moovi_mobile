@@ -13,15 +13,84 @@ String get currentUserId => AppSession.instance.currentUser?.id ?? '';
 /// Commission de la plateforme affichée aux utilisateurs (5 %).
 const double kMooviCommissionRate = 0.05;
 
-/// Catégories de course proposées par l'application (la catégorie
-/// « confort » n'est plus proposée).
-const List<String> kRideTypes = ['voiture', 'moto'];
+/// Catégories de course (`rideType`) et de véhicule (`vehicleType`) de
+/// l'API, dans l'ordre d'affichage : voiture, confort, moto (voir
+/// [RideType]).
+const List<String> kRideTypes = ['voiture', 'confort', 'moto'];
 
-/// Le client ne peut pas proposer moins de 70 % de l'estimation.
+/// Catégorie de course (`rideType`) ou de véhicule (`vehicleType`) :
+/// valeurs `voiture`, `confort` et `moto` de l'API.
+enum RideType {
+  voiture('Voiture'),
+  confort('Confort'),
+  moto('Moto');
+
+  const RideType(this.label);
+
+  /// Libellé affiché : « Voiture », « Confort », « Moto ».
+  final String label;
+
+  /// Valeur envoyée à l'API (`rideType` / `vehicleType`).
+  String get apiValue => name;
+
+  bool get isMoto => this == RideType.moto;
+
+  /// Catégorie lue depuis l'API (casse et espaces ignorés), null si la
+  /// valeur est absente ou inconnue.
+  static RideType? tryParse(Object? value) {
+    final v = value?.toString().trim().toLowerCase();
+    for (final type in values) {
+      if (type.name == v) return type;
+    }
+    return null;
+  }
+
+  /// Comme [tryParse], avec repli sur [RideType.voiture] (catégorie par
+  /// défaut de l'API).
+  static RideType fromApi(Object? value) => tryParse(value) ?? voiture;
+
+  /// Catégories de course qu'un véhicule de ce type peut assurer : un
+  /// véhicule Confort prend aussi les courses Voiture.
+  List<RideType> get servedRideTypes => switch (this) {
+        RideType.confort => const [RideType.confort, RideType.voiture],
+        RideType.voiture => const [RideType.voiture],
+        RideType.moto => const [RideType.moto],
+      };
+}
+
+/// Libellé d'une catégorie de l'API (`voiture` → « Voiture »,
+/// `confort` → « Confort »…), « Voiture » si la valeur est inconnue.
+String rideTypeLabel(Object? rideType) => RideType.fromApi(rideType).label;
+
+/// Titre d'une nouvelle course proposée au chauffeur : « Nouvelle course »,
+/// ou « Nouvelle course Confort » pour la catégorie Confort (un véhicule
+/// Confort reçoit aussi les courses Voiture).
+String newRideTitle(Object? rideType) =>
+    RideType.tryParse(rideType) == RideType.confort
+        ? 'Nouvelle course ${RideType.confort.label}'
+        : 'Nouvelle course';
+
+/// Valeur de REPLI du minimum client (70 % de l'estimation), utilisée
+/// seulement si l'API ne renvoie pas `min`.
 const double kMinPriceRatio = 0.70;
 
-/// Plafond du prix proposé par le client : 3 × l'estimation.
+/// Valeur de REPLI du plafond du sélecteur client (3 × l'estimation),
+/// utilisée seulement si l'API ne renvoie pas `maxPrice`.
 const int kMaxPriceFactor = 3;
+
+/// Part d'une borne de prix renvoyée par l'API ([bound] : minimum passager,
+/// maximum chauffeur…) par rapport à l'estimation, ex. « 70 % » ou
+/// « 130 % ». Null si l'un des montants manque, ou si la borne se confond
+/// avec l'estimation (plancher / plafond du pays) : le texte affiche alors
+/// seulement le montant.
+String? boundPercentLabel(num? bound, num? estimate) {
+  if (bound == null || estimate == null || estimate <= 0 || bound <= 0) {
+    return null;
+  }
+  final percent = (bound * 100 / estimate).round();
+  if (percent == 100) return null;
+  return '$percent %';
+}
 
 /// Durée d'affichage d'une proposition de chauffeur (si l'API ne donne pas
 /// `expiresAt`).
@@ -29,7 +98,7 @@ const Duration kOfferLifetime = Duration(seconds: 15);
 
 /// Prix d'une catégorie pour un trajet (`priceEstimates[type]` de
 /// `POST /api/maps/routes/compute`) : estimation de l'API (proposée telle
-/// quelle), minimum autorisé (70 % de l'estimation), plafond client, pas du
+/// quelle), minimum autorisé (`min`), plafond client (`maxPrice`), pas du
 /// sélecteur et monnaie. Montants entiers.
 class RidePriceEstimate {
   const RidePriceEstimate({
@@ -47,10 +116,11 @@ class RidePriceEstimate {
   /// Estimation (= prix conseillé, `estimatedPrice` de la course).
   final int estimate;
 
-  /// Prix minimum accepté par l'API (70 % de l'estimation).
+  /// Prix minimum accepté par l'API (`min`).
   final int min;
 
-  /// Plafond du sélecteur côté client (3 × l'estimation).
+  /// Plafond du sélecteur côté client : plafond du pays (`maxPrice`), à
+  /// défaut [kMaxPriceFactor] × l'estimation.
   final int max;
 
   /// Prix maximum qu'un chauffeur peut contre-proposer (information).
@@ -73,13 +143,14 @@ class RidePriceEstimate {
     final min = (asNum(json['min'])?.round() ??
             math.max((estimate * kMinPriceRatio).ceil(), floor))
         .clamp(0, estimate);
-    var max = estimate * kMaxPriceFactor;
+    // Pas de maximum côté passager hormis le plafond absolu du pays
+    // (`maxPrice`) ; le facteur local ne sert que si l'API ne le donne pas.
     final serverMax = asNum(json['maxPrice'])?.round();
-    if (serverMax != null && serverMax >= estimate) {
-      max = math.min(max, serverMax);
-    }
+    final max = serverMax != null && serverMax >= estimate
+        ? serverMax
+        : estimate * kMaxPriceFactor;
     return RidePriceEstimate(
-      rideType: json['rideType']?.toString() ?? 'voiture',
+      rideType: json['rideType']?.toString().trim().toLowerCase() ?? 'voiture',
       estimate: estimate,
       min: min,
       max: max,

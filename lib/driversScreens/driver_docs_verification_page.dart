@@ -20,7 +20,7 @@ const _peachIcon = Color(0xFFFFD8B8);
 
 enum DocStatus { verified, pending, rejected, missing }
 
-/// Les 5 pièces du dossier chauffeur, voiture et moto.
+/// Les 5 pièces du dossier chauffeur, voiture, confort et moto.
 /// [key] = type de document de l'API (`/api/drivers/me/documents/<type>`).
 /// [legacyKeys] = anciens types (photos multiples) encore pris en compte pour
 /// l'affichage du statut si l'API les renvoie.

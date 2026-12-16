@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
@@ -22,8 +23,12 @@ class UploadFile {
 /// `--dart-define=MOOVI_API_URL=http://10.0.2.2:5000` (émulateur Android,
 /// HTTP autorisé uniquement dans la variante debug).
 class ApiClient {
-  ApiClient._();
+  ApiClient._([http.Client? client]) : _http = client ?? http.Client();
   static final instance = ApiClient._();
+
+  /// Client isolé pour les tests (requêtes simulées avec `MockClient`).
+  @visibleForTesting
+  factory ApiClient.forTesting(http.Client client) => ApiClient._(client);
 
   static const baseUrl = String.fromEnvironment('MOOVI_API_URL',
       defaultValue: 'https://api.mooviride.com');
@@ -32,7 +37,12 @@ class ApiClient {
   static const _refreshKey = 'moovi_refresh_token';
   static const _storage = FlutterSecureStorage();
 
-  final http.Client _http = http.Client();
+  http.Client _http;
+
+  /// Remplace le client HTTP, y compris celui de [instance] utilisé par les
+  /// écrans (tests de widgets : requêtes simulées avec `MockClient`).
+  @visibleForTesting
+  set httpClient(http.Client client) => _http = client;
 
   String? accessToken;
   String? refreshToken;
@@ -40,7 +50,7 @@ class ApiClient {
   /// Appelé quand la session ne peut plus être rafraîchie (déconnexion forcée).
   void Function()? onSessionExpired;
 
-  Future<void>? _refreshing;
+  Future<TokenRefreshResult>? _refreshing;
 
   // ---------------------------------------------------------------------------
   // Jetons
@@ -158,72 +168,119 @@ class ApiClient {
   // Interne
   // ---------------------------------------------------------------------------
 
+  /// Codes 401 qui justifient un renouvellement du jeton d'accès
+  /// (`MISSING_TOKEN` : requête partie sans jeton, ex. pendant un
+  /// renouvellement concurrent).
+  static const _renewableCodes = {'TOKEN_EXPIRED', 'INVALID_TOKEN', 'MISSING_TOKEN'};
+
+  /// Codes 401 d'une session fermée côté serveur (déconnexion, compte
+  /// supprimé ou désactivé) : inutile de renouveler le jeton.
+  static const _closedSessionCodes = {'TOKEN_REVOKED', 'UNAUTHORIZED'};
+
   Future<Map<String, dynamic>> _withRefresh(
     bool authenticated,
     Future<http.StreamedResponse> Function() send,
   ) async {
+    final usedToken = accessToken;
     var response = await send();
-    if (authenticated && response.statusCode == 401 && refreshToken != null) {
-      final raw = await response.stream.bytesToString();
-      final error = _decode(raw)['error'];
-      final code = error is Map ? error['code']?.toString() : null;
-      if (code == 'TOKEN_EXPIRED' || code == 'INVALID_TOKEN') {
-        final refreshed = await _refreshAccessToken();
-        if (!refreshed) {
-          onSessionExpired?.call();
-          throw const ApiException(
-              'Votre session a expiré. Veuillez vous reconnecter.',
-              401,
-              'SESSION_EXPIRED');
-        }
+    if (!authenticated || response.statusCode != 401) {
+      return _parse(response.statusCode, await response.stream.bytesToString());
+    }
+
+    var raw = await response.stream.bytesToString();
+    final code = _errorCode(raw);
+    if (_renewableCodes.contains(code)) {
+      final current = accessToken;
+      if (current != null && current != usedToken) {
+        // Jeton déjà renouvelé par une requête concurrente : on rejoue.
         response = await send();
       } else {
-        if (code == 'TOKEN_REVOKED' || code == 'UNAUTHORIZED') {
-          onSessionExpired?.call();
+        switch (await refreshSession()) {
+          case TokenRefreshResult.refreshed:
+            response = await send();
+          case TokenRefreshResult.rejected:
+            onSessionExpired?.call();
+            throw const ApiException(
+                'Votre session a expiré. Veuillez vous reconnecter.',
+                401,
+                'SESSION_EXPIRED');
+          case TokenRefreshResult.unavailable:
+            // 429, 5xx ou réseau : la session reste ouverte (jetons gardés),
+            // la requête d'origine n'est pas rejouée.
+            throw const ApiException(
+                'Impossible de renouveler votre session pour le moment. '
+                    'Vérifiez votre connexion et réessayez.',
+                503,
+                'REFRESH_UNAVAILABLE');
         }
-        return _parse(401, raw);
       }
+      raw = await response.stream.bytesToString();
+      if (response.statusCode != 401) return _parse(response.statusCode, raw);
     }
-    final raw = await response.stream.bytesToString();
-    return _parse(response.statusCode, raw);
+    final finalCode = _errorCode(raw);
+    if (_closedSessionCodes.contains(finalCode) ||
+        (finalCode == 'MISSING_TOKEN' && refreshToken == null)) {
+      onSessionExpired?.call();
+    }
+    return _parse(401, raw);
+  }
+
+  String? _errorCode(String raw) {
+    final json = _decode(raw);
+    final error = json['error'];
+    return (error is Map ? error['code'] : json['code'])?.toString();
   }
 
   /// Renouvelle le jeton d'accès (utilisé aussi par la connexion temps réel).
-  Future<bool> refreshAccessToken() =>
-      refreshToken == null ? Future.value(false) : _refreshAccessToken();
+  /// Renvoie true seulement si un nouveau jeton a été obtenu.
+  Future<bool> refreshAccessToken() async =>
+      await refreshSession() == TokenRefreshResult.refreshed;
 
-  Future<bool> _refreshAccessToken() async {
-    _refreshing ??= () async {
-      try {
-        final request = http.Request('POST', uri('/api/auth/refresh'))
-          ..headers['Accept'] = 'application/json'
-          ..headers['Authorization'] = 'Bearer $refreshToken';
-        final response =
-            await _http.send(request).timeout(const Duration(seconds: 20));
-        final json = _decode(await response.stream.bytesToString());
-        final data = json['data'];
-        if (response.statusCode == 200 &&
-            data is Map &&
-            data['accessToken'] != null) {
-          // Le backend fait tourner le jeton de rafraîchissement : l'ancien est
-          // révoqué, il faut impérativement conserver le nouveau.
-          await saveTokens(
-            access: data['accessToken'].toString(),
-            refresh: data['refreshToken']?.toString(),
-          );
-        } else {
-          await clearTokens();
-        }
-      } catch (_) {
-        // Réseau indisponible : on conserve les jetons pour réessayer plus tard.
-      }
-    }();
+  /// Renouvelle la session (`POST /api/auth/refresh`, un seul appel à la fois).
+  ///
+  /// Les jetons ne sont effacés que si l'API refuse le jeton de
+  /// rafraîchissement (401 ou 422) : [TokenRefreshResult.rejected]. Sur 429,
+  /// 5xx, réponse inattendue ou erreur réseau, ils sont conservés :
+  /// [TokenRefreshResult.unavailable], on réessaiera plus tard.
+  Future<TokenRefreshResult> refreshSession() {
+    if (refreshToken == null) return Future.value(TokenRefreshResult.rejected);
+    final pending = _refreshing ??= _doRefresh();
+    return pending.whenComplete(() {
+      if (identical(_refreshing, pending)) _refreshing = null;
+    });
+  }
+
+  Future<TokenRefreshResult> _doRefresh() async {
+    final http.StreamedResponse response;
+    final String raw;
     try {
-      await _refreshing;
-    } finally {
-      _refreshing = null;
+      final request = http.Request('POST', uri('/api/auth/refresh'))
+        ..headers['Accept'] = 'application/json'
+        ..headers['Authorization'] = 'Bearer $refreshToken';
+      response = await _http.send(request).timeout(const Duration(seconds: 20));
+      raw = await response.stream.bytesToString();
+    } catch (_) {
+      // Réseau indisponible : on conserve les jetons pour réessayer plus tard.
+      return TokenRefreshResult.unavailable;
     }
-    return accessToken != null && refreshToken != null;
+    final data = _decode(raw)['data'];
+    if (response.statusCode == 200 &&
+        data is Map &&
+        data['accessToken'] != null) {
+      // Le backend fait tourner le jeton de rafraîchissement : l'ancien est
+      // révoqué, il faut impérativement conserver le nouveau.
+      await saveTokens(
+        access: data['accessToken'].toString(),
+        refresh: data['refreshToken']?.toString(),
+      );
+      return TokenRefreshResult.refreshed;
+    }
+    if (response.statusCode == 401 || response.statusCode == 422) {
+      // Jeton de rafraîchissement expiré, révoqué ou invalide.
+      await clearTokens();
+      return TokenRefreshResult.rejected;
+    }
+    return TokenRefreshResult.unavailable;
   }
 
   Map<String, dynamic> _decode(String raw) {
@@ -258,6 +315,20 @@ class ApiClient {
     }
     return result;
   }
+}
+
+/// Issue d'un renouvellement de session ([ApiClient.refreshSession]).
+enum TokenRefreshResult {
+  /// Nouveau jeton d'accès obtenu.
+  refreshed,
+
+  /// Jeton de rafraîchissement refusé (401 / 422) : jetons effacés, la
+  /// session est terminée.
+  rejected,
+
+  /// Serveur ou réseau indisponible (429, 5xx, délai dépassé) : jetons
+  /// conservés, nouvel essai plus tard.
+  unavailable,
 }
 
 class ApiException implements Exception {
@@ -299,7 +370,9 @@ Stream<T> pollApi<T>(Future<T> Function() fetch,
     },
     onCancel: () {
       timer?.cancel();
-      return controller.close();
+      // Ne pas renvoyer ce Future : il n'aboutit qu'une fois l'annulation
+      // terminée, et `await subscription.cancel()` ne rendrait jamais la main.
+      unawaited(controller.close());
     },
   );
   return controller.stream;

@@ -1,6 +1,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../../functions.dart' show RideType;
 import '../../services/api_client.dart';
 import '../../services/auth.dart';
 import '../../services/driver_service.dart';
@@ -214,7 +215,12 @@ class _DriverProfilePageState extends State<DriverProfilePage> {
     final vehicleLabel =
         model.isNotEmpty ? model : (d['vehicleLabel'] ?? '').toString().trim();
     final plate = (vehicle['plate'] ?? d['plate'] ?? '').toString().trim();
-    final subtitle = [vehicleLabel, plate].where((e) => e.isNotEmpty).join(' • ');
+    // Véhicule Confort : catégorie affichée après le modèle.
+    final category = RideType.tryParse(d['vehicleType']) == RideType.confort
+        ? RideType.confort.label
+        : '';
+    final subtitle =
+        [vehicleLabel, category, plate].where((e) => e.isNotEmpty).join(' • ');
     final rating = asNum(d['rating'])?.toDouble() ?? 0;
     final level = (d['level'] ?? '').toString().trim();
     final photo = (d['photoUrl'] ?? '').toString();

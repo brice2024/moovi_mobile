@@ -9,24 +9,33 @@ import '../../theme/moovi_countries.dart';
 import '../../theme/moovi_tokens.dart';
 import '../ride/ride_style.dart';
 import '../ride/schedule_picker.dart';
+import '../ride/vehicle_markers.dart' show RideTypeIcon;
 
 /// ─────────────────────────────────────────────
 /// MODÈLE
 /// ─────────────────────────────────────────────
 
-/// Catégorie de course proposée (voiture ou moto, jamais « confort »).
+/// Catégorie de course proposée : voiture, confort ou moto ([id] = valeur
+/// `rideType` de l'API).
 class RideOption {
   final String id;
   final String title;
   final String subtitle;
   final IconData icon;
 
+  /// Catégorie affichée seulement si l'API en donne le prix (une ancienne
+  /// API ne renvoie pas d'option `confort`).
+  final bool optional;
+
   const RideOption({
     required this.id,
     required this.title,
     required this.subtitle,
     required this.icon,
+    this.optional = false,
   });
+
+  RideType get type => RideType.fromApi(id);
 }
 
 const List<RideOption> kRideOptions = [
@@ -37,6 +46,13 @@ const List<RideOption> kRideOptions = [
     icon: Icons.local_taxi_rounded,
   ),
   RideOption(
+    id: 'confort',
+    title: 'Confort',
+    subtitle: 'Véhicule haut de gamme',
+    icon: Icons.local_taxi_rounded,
+    optional: true,
+  ),
+  RideOption(
     id: 'moto',
     title: 'Moto',
     subtitle: 'Itinéraire le plus rapide',
@@ -44,9 +60,18 @@ const List<RideOption> kRideOptions = [
   ),
 ];
 
+/// Catégories affichées pour les prix [prices] de l'API : Voiture et Moto
+/// toujours ; Confort seulement si l'API en donne le prix, ou tant que les
+/// prix ne sont pas connus (calcul en cours ou échoué).
+List<RideOption> visibleRideOptions(Map<String, RidePriceEstimate> prices) => [
+      for (final option in kRideOptions)
+        if (!option.optional || prices.isEmpty || prices.containsKey(option.id))
+          option,
+    ];
+
 /// Bornes du sélecteur de prix d'une catégorie (`priceEstimates` de
 /// `/api/maps/routes/compute`) : estimation proposée telle quelle, minimum
-/// à 70 % de l'estimation, plafond à 3 × l'estimation, pas de l'API.
+/// et plafond de l'API (voir [RidePriceEstimate]), pas de l'API.
 /// Montants entiers.
 class RidePriceRange {
   const RidePriceRange({
@@ -84,8 +109,8 @@ class RidePriceRange {
 /// PANNEAU « VOTRE OFFRE » (maquette 79)
 /// ─────────────────────────────────────────────
 
-/// Panneau blanc pleine largeur : catégories (Voiture / Moto) avec délai
-/// d'approche et prix, sélecteur de prix noir « − 2 500 FCFA + », bouton
+/// Panneau blanc pleine largeur : catégories (Voiture / Confort / Moto) avec
+/// délai d'approche et prix, sélecteur de prix noir « − 2 500 FCFA + », bouton
 /// « TROUVER UN CHAUFFEUR ». Le prix conseillé par l'API est proposé tel
 /// quel ; le client peut l'ajuster par pas dans les bornes de l'API.
 class RideSelectionSheet extends StatefulWidget {
@@ -177,11 +202,20 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
 
   RidePriceRange? get _range => _rangeFor(_selected);
 
+  /// Catégories affichées (Confort seulement si l'API la propose).
+  List<RideOption> get _options => visibleRideOptions(widget.priceEstimates);
+
   /// Monnaie des prix de la catégorie (champ `currency` de l'API).
   String? _currencyFor(RideOption option) =>
       widget.priceEstimates[option.id]?.currency ?? widget.currency;
 
-  String get _minPercent => '${(kMinPriceRatio * 100).round()} %';
+  /// « (70 % de l'estimation) » calculé à partir du minimum et de
+  /// l'estimation renvoyés par l'API ; vide si le calcul n'a pas de sens.
+  String _minPercentSuffix(num? min, {num? estimate}) {
+    final percent = boundPercentLabel(
+        min, estimate ?? widget.priceEstimates[_selected.id]?.estimate);
+    return percent == null ? '' : ' ($percent de l\'estimation)';
+  }
 
   @override
   void initState() {
@@ -196,6 +230,12 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
     // conseillé repris tant que le client n'y a pas touché.
     if (oldWidget.priceEstimates != widget.priceEstimates) {
       _minOverride.clear();
+      // Catégorie choisie absente des nouveaux prix (Confort sans prix de
+      // l'API) : retour à la première catégorie.
+      if (!_options.any((o) => o.id == _selected.id)) {
+        _selected = kRideOptions.first;
+        _touched = false;
+      }
       final range = _range;
       if (range == null) {
         _price = null;
@@ -278,7 +318,7 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
         return;
       }
       if (e.code == 'PRICE_TOO_LOW') {
-        // Prix sous 70 % de l'estimation : on remonte au minimum de l'API.
+        // Prix sous le minimum de l'API : on remonte à ce minimum.
         final min = asNum(e.details?['min'])?.round();
         if (min != null) {
           setState(() {
@@ -290,8 +330,8 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
             }
           });
           widget.onMessage('Prix trop bas : minimum '
-              '${formatMoney(min, currency: _currencyFor(_selected))} '
-              '($_minPercent de l\'estimation).');
+              '${formatMoney(min, currency: _currencyFor(_selected))}'
+              '${_minPercentSuffix(min, estimate: asNum(e.details?['estimate']))}.');
           return;
         }
       }
@@ -311,8 +351,8 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
     final at = widget.scheduledAt;
     final currency = _currencyFor(_selected);
     final minHint = range != null && _price != null && _price! <= range.min
-        ? 'Prix minimum : ${formatMoney(range.min, currency: currency)} '
-            '($_minPercent de l\'estimation)'
+        ? 'Prix minimum : ${formatMoney(range.min, currency: currency)}'
+            '${_minPercentSuffix(range.min)}'
         : null;
 
     return Container(
@@ -331,7 +371,7 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            for (final option in kRideOptions) ...[
+            for (final option in _options) ...[
               _CategoryPill(
                 option: option,
                 selected: option.id == _selected.id,
@@ -497,7 +537,13 @@ class _CategoryPill extends StatelessWidget {
                   color: Colors.white.withValues(alpha: 0.14),
                   shape: BoxShape.circle,
                 ),
-                child: Icon(option.icon, color: Colors.white, size: 24),
+                alignment: Alignment.center,
+                child: RideTypeIcon(
+                  option.type,
+                  carIcon: option.icon,
+                  color: Colors.white,
+                  size: 24,
+                ),
               ),
               const SizedBox(width: 14),
               Expanded(

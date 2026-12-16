@@ -10,14 +10,20 @@ import 'package:moovi/widgets/moovi_scaffold.dart';
 
 import 'sign_or_login.dart' show authErrorMessage;
 
-/// « Vérification du numéro » (maquettes 25-26), utilisée quand
-/// `kOtpEnabled` vaut true : 6 cases, validation automatique au 6e chiffre,
-/// lien « Renvoyer le code » bloqué pendant le délai imposé par l'API.
+/// « Vérification du numéro » (maquettes 25-26), étape de la connexion par
+/// code SMS (sauf connexion sans code annoncée temporairement par l'API,
+/// voir `Signorlogin`) : 6 cases, validation automatique au 6e chiffre, lien
+/// « Renvoyer le code » bloqué pendant le délai imposé par l'API.
 ///
 /// Après une vérification réussie, la session est ouverte : l'AuthWrapper
 /// (première page) affiche « Numéro de téléphone vérifié » (maquette 27),
 /// demande le nom si besoin, puis l'accueil. Cet écran se contente donc de
 /// revenir à la première page.
+///
+/// Code de parrainage refusé (`INVALID_REFERRAL_CODE`) : l'utilisateur
+/// continue sans code de parrainage (même code SMS, encore valable), ou
+/// revient au formulaire ; l'écran se ferme alors en renvoyant le message
+/// de l'API, affiché sous le champ du code de parrainage.
 class Otpverification extends StatefulWidget {
   /// Numéro national (sans indicatif).
   final String phoneNumber;
@@ -58,6 +64,10 @@ class _OtpverificationState extends State<Otpverification> {
 
   /// Message affiché sous les cases (code refusé par l'API…).
   String? _error;
+
+  /// Code de parrainage envoyé à la vérification ; null après « Continuer
+  /// sans code de parrainage ».
+  late String? _referralCode = widget.referralCode;
   bool get _hasError => _error != null;
 
   bool get _canResend => _secondsLeft == 0;
@@ -119,8 +129,11 @@ class _OtpverificationState extends State<Otpverification> {
     return '$m:$s';
   }
 
-  Future<void> _resendCode() async {
-    if (!_canResend || _resending || _verifying) return;
+  /// Demande un nouveau code SMS. [force] : sans attendre la fin du compte à
+  /// rebours (le délai reste imposé par l'API, `OTP_COOLDOWN`).
+  Future<void> _resendCode({bool force = false, String? sentMessage}) async {
+    if (!force && (!_canResend || _resending || _verifying)) return;
+    if (_resending) return;
     setState(() => _resending = true);
     try {
       await AuthService.instance
@@ -146,8 +159,9 @@ class _OtpverificationState extends State<Otpverification> {
     });
     _startTimer(AuthService.instance.resendCooldownSeconds);
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-          content: Text('Un nouveau code vous a été envoyé par SMS')),
+      SnackBar(
+          content:
+              Text(sentMessage ?? 'Un nouveau code vous a été envoyé par SMS')),
     );
   }
 
@@ -214,35 +228,109 @@ class _OtpverificationState extends State<Otpverification> {
   Future<void> _onVerify() async {
     if (_verifying || !_isComplete) return;
     FocusScope.of(context).unfocus();
+    final code = _code;
     setState(() {
       _verifying = true;
       _error = null;
     });
-    String? error;
+    final error = await _verify(code);
+    if (!mounted) return;
+    if (error == null) {
+      _done();
+      return;
+    }
+    if (error is ApiException &&
+        error.code == 'INVALID_REFERRAL_CODE' &&
+        _referralCode != null) {
+      await _onInvalidReferral(error, code);
+      return;
+    }
+    _showError(error);
+  }
+
+  /// Vérifie [code] (`POST /api/auth/otp/verify`) ; renvoie l'erreur, ou
+  /// null si la session est ouverte.
+  Future<Object?> _verify(String code) async {
     try {
       await AuthService.instance.verifyOTPOrThrow(
-        _code,
+        code,
         // Conditions cochées à l'écran précédent (obligatoire pour y venir).
         acceptTerms: true,
         firstName: widget.firstName,
         lastName: widget.lastName,
-        referralCode: widget.referralCode,
+        referralCode: _referralCode,
       );
+      return null;
     } catch (e) {
-      error = authErrorMessage(e);
+      return e;
     }
+  }
+
+  /// Connecté : l'AuthWrapper (première page) affiche « Numéro vérifié »
+  /// puis l'accueil.
+  void _done() => Navigator.of(context).popUntil((route) => route.isFirst);
+
+  void _showError(Object error) {
+    setState(() {
+      _verifying = false;
+      _error = authErrorMessage(error);
+    });
+    _clearCode();
+  }
+
+  /// Code de parrainage refusé (422 `INVALID_REFERRAL_CODE`) : le compte
+  /// n'est pas créé et l'API annule la vérification, le code SMS reste donc
+  /// valable. L'utilisateur choisit de continuer sans code de parrainage
+  /// (même code SMS, aucune tentative perdue) ou de corriger le code dans
+  /// le formulaire.
+  Future<void> _onInvalidReferral(ApiException e, String code) async {
+    final withoutReferral = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        title: const Text('Code de parrainage invalide'),
+        content: Text('${e.message}\n\nVous pouvez créer votre compte sans '
+            'code de parrainage, ou revenir corriger le code.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Corriger le code'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Continuer sans code de parrainage'),
+          ),
+        ],
+      ),
+    );
     if (!mounted) return;
-    if (error != null) {
-      setState(() {
-        _verifying = false;
-        _error = error;
-      });
-      _clearCode();
+    if (withoutReferral != true) {
+      // Retour au formulaire : le message s'affiche sous le champ.
+      Navigator.of(context).pop(e.message);
       return;
     }
-    // Connecté : l'AuthWrapper (première page) affiche « Numéro vérifié »
-    // puis l'accueil.
-    Navigator.of(context).popUntil((route) => route.isFirst);
+    _referralCode = null;
+    final error = await _verify(code);
+    if (!mounted) return;
+    if (error == null) {
+      _done();
+      return;
+    }
+    if (error is ApiException &&
+        const {'OTP_EXPIRED', 'OTP_MAX_ATTEMPTS'}.contains(error.code)) {
+      // Code SMS plus valable : un nouveau code est envoyé (la prochaine
+      // vérification part sans code de parrainage).
+      setState(() => _verifying = false);
+      _clearCode();
+      await _resendCode(
+        force: true,
+        sentMessage: 'Votre code n\'est plus valable : un nouveau code vous '
+            'a été envoyé par SMS.',
+      );
+      return;
+    }
+    _showError(error);
   }
 
   // ------------------------------------------------------------------ UI

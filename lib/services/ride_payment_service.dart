@@ -39,7 +39,8 @@ class RidePaymentInitiateResult {
       RidePaymentInitiateResult(success: false, errorMessage: message);
 }
 
-/// Statut d'un paiement (COMPLETED / FAILED / en attente), normalisé par l'API.
+/// Statut d'un paiement (COMPLETED / FAILED / DUPLICATE / REFUNDED / en
+/// attente), normalisé par l'API.
 class RidePaymentStatus {
   final String status;
   final String? message;
@@ -49,6 +50,12 @@ class RidePaymentStatus {
 
   /// Débit reçu alors que la course était déjà réglée (remboursement prévu).
   bool get isDuplicate => status.toUpperCase() == 'DUPLICATE';
+
+  /// Débit en double déjà remboursé par Moovi : statut définitif.
+  bool get isRefunded => status.toUpperCase() == 'REFUNDED';
+
+  /// Statut définitif : inutile de continuer à interroger l'API.
+  bool get isFinal => isCompleted || isFailed || isDuplicate || isRefunded;
   bool get isFailed => const ['FAILED', 'REJECTED', 'CANCELLED', 'TIMEOUT']
       .contains(status.toUpperCase());
 
@@ -125,7 +132,7 @@ class RidePaymentService {
     for (var i = 0; i < maxAttempts; i++) {
       final result = await checkStatus(depositId);
       yield result;
-      if (result.isCompleted || result.isFailed || result.isDuplicate) return;
+      if (result.isFinal) return;
       await Future<void>.delayed(interval);
     }
     yield const RidePaymentStatus(

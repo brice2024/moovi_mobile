@@ -55,6 +55,10 @@ class RealtimeService {
   Stream<RealtimeEvent> on(Set<String> names) =>
       events.where((e) => names.contains(e.name));
 
+  /// Diffuse [event] comme s'il venait du serveur (tests uniquement).
+  @visibleForTesting
+  void debugEmit(RealtimeEvent event) => _events.add(event);
+
   /// À appeler une fois au démarrage, après la restauration de session.
   void init() {
     _sessionSub ??= AppSession.instance.changes.listen((user) {
@@ -98,7 +102,17 @@ class RealtimeService {
       }
       _events.add(const RealtimeEvent('realtime:connected', {}));
     });
-    socket.onDisconnect((_) => connected.value = false);
+    socket.onDisconnect((reason) {
+      connected.value = false;
+      // Fermeture décidée par le serveur (jeton expiré ou révoqué,
+      // redémarrage…) : Socket.IO ne se reconnecte pas tout seul dans ce cas.
+      if (reason == 'io server disconnect' &&
+          _socket == socket &&
+          AppSession.instance.currentUser != null &&
+          ApiClient.instance.accessToken != null) {
+        _scheduleRetry();
+      }
+    });
     socket.onConnectError((error) {
       connected.value = false;
       debugPrint('Temps réel : connexion refusée ($error)');
@@ -135,8 +149,18 @@ class RealtimeService {
     _retries++;
     _retryTimer = Timer(delay, () async {
       if (_socket != socket || socket.connected) return;
-      await ApiClient.instance.refreshAccessToken();
-      if (ApiClient.instance.accessToken == null) return;
+      final api = ApiClient.instance;
+      final result = await api.refreshSession();
+      if (_socket != socket) return;
+      if (result == TokenRefreshResult.rejected ||
+          api.accessToken == null ||
+          api.refreshToken == null) {
+        // Jetons effacés (renouvellement refusé) : la session est terminée.
+        api.onSessionExpired?.call();
+        return;
+      }
+      // Renouvelé, ou serveur injoignable (jetons gardés) : nouvel essai ;
+      // un nouveau refus relancera ce minuteur avec un délai plus long.
       socket.connect();
     });
   }
@@ -152,10 +176,10 @@ class RealtimeService {
     try {
       final api = ApiClient.instance;
       final previous = api.accessToken;
-      final refreshed = await api.refreshAccessToken();
+      final result = await api.refreshSession();
       if (_socket != socket) return;
       final token = api.accessToken;
-      if (!refreshed || token == null) {
+      if (result == TokenRefreshResult.rejected || token == null) {
         api.onSessionExpired?.call();
         return;
       }
@@ -228,7 +252,7 @@ class LiveRefresh {
 ///
 /// Charge [fetch] à l'abonnement, puis le recharge :
 /// - à chaque événement Socket.IO dont le nom est dans [events] et qui passe
-///   [where] (regroupés sur 300 ms) ;
+///   [where] (regroupés sur [debounce], 300 ms par défaut) ;
 /// - à chaque reconnexion du socket ;
 /// - périodiquement en secours : [fallback] (6 s minimum) tant que le socket
 ///   est coupé, [safety] (20 s minimum) quand il est connecté (filet de
@@ -246,13 +270,14 @@ Stream<T> liveApi<T>(
   String? rideId,
   Duration fallback = const Duration(seconds: 5),
   Duration safety = const Duration(seconds: 45),
+  Duration debounce = const Duration(milliseconds: 300),
   LiveRefresh? refresh,
 }) {
   final rt = RealtimeService.instance;
   late StreamController<T> controller;
   StreamSubscription<RealtimeEvent>? sub;
   Timer? poll;
-  Timer? debounce;
+  Timer? debounceTimer;
   T? last;
   var busy = false;
   var pending = false;
@@ -320,8 +345,8 @@ Stream<T> liveApi<T>(
             return;
           }
         }
-        debounce?.cancel();
-        debounce = Timer(const Duration(milliseconds: 300), load);
+        debounceTimer?.cancel();
+        debounceTimer = Timer(debounce, load);
       });
       rt.connected.addListener(onConnectionChange);
       schedulePoll();
@@ -331,10 +356,12 @@ Stream<T> liveApi<T>(
       refresh?._loaders.remove(manualLoad);
       sub?.cancel();
       poll?.cancel();
-      debounce?.cancel();
+      debounceTimer?.cancel();
       rt.connected.removeListener(onConnectionChange);
       if (rideId != null) rt.leaveRide(rideId);
-      return controller.close();
+      // Ne pas renvoyer ce Future : il n'aboutit qu'une fois l'annulation
+      // terminée, et `await subscription.cancel()` ne rendrait jamais la main.
+      unawaited(controller.close());
     },
   );
   return controller.stream;

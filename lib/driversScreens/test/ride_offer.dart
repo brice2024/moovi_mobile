@@ -3,15 +3,15 @@ import '../../functions.dart';
 import '../../services/api_client.dart';
 import '../../theme/moovi_countries.dart';
 
-enum RideType { voiture, moto }
-
 /// Course vue par le chauffeur (`GET /api/rides/available`, `ride:new`,
 /// `GET /api/rides/<id>`).
 class RideOffer {
   final String id;
+
+  /// Catégorie de la course ([RideType] de `functions.dart`).
   final RideType type;
 
-  /// Catégorie exacte côté API : voiture | moto.
+  /// Catégorie exacte côté API : voiture | confort | moto.
   final String rideTypeName;
   final String from;
   final String to;
@@ -33,8 +33,8 @@ class RideOffer {
   /// Prix minimum de la course (`minPrice`).
   final int? minPrice;
 
-  /// Prix maximum qu'un chauffeur peut proposer (`driverMaxPrice`, 130 % de
-  /// l'estimation Moovi).
+  /// Prix maximum qu'un chauffeur peut proposer (`driverMaxPrice` de l'API,
+  /// calculé par le serveur à partir de l'estimation Moovi).
   final int? driverMaxPrice;
 
   /// `fixed` (prix imposé, non négociable) ou `client` (prix du passager).
@@ -91,6 +91,9 @@ class RideOffer {
 
   bool get isMoto => type == RideType.moto;
 
+  /// Course Confort : réservée aux véhicules Confort.
+  bool get isConfort => type == RideType.confort;
+
   /// Montant formaté dans la monnaie de la course (« 2 500 FCFA »).
   String money(num amount) => formatMoney(amount, currency: currency);
 
@@ -103,11 +106,12 @@ class RideOffer {
   /// Estimation Moovi, à défaut le prix de la course.
   int get mooviPrice => estimatedPrice ?? price;
 
-  /// Part maximale de l'estimation qu'un chauffeur peut proposer.
+  /// Part maximale de l'estimation qu'un chauffeur peut proposer : valeur de
+  /// repli, utilisée seulement si l'API ne donne pas `driverMaxPrice`.
   static const double maxOfferRatio = 1.3;
 
   /// Prix maximum d'une proposition : `driverMaxPrice` de l'API, sinon
-  /// 130 % de l'estimation (null si aucune estimation).
+  /// [maxOfferRatio] × l'estimation (null si aucune estimation).
   int? get maxOfferPrice =>
       driverMaxPrice ??
       (estimatedPrice == null ? null : (estimatedPrice! * maxOfferRatio).floor());
@@ -166,8 +170,9 @@ class RideOffer {
       );
 
   factory RideOffer.fromApi(Map<String, dynamic> data) {
-    final typeStr = data['rideType']?.toString().toLowerCase() ?? 'voiture';
-    final type = typeStr == 'moto' ? RideType.moto : RideType.voiture;
+    final typeStr =
+        data['rideType']?.toString().trim().toLowerCase() ?? 'voiture';
+    final type = RideType.fromApi(typeStr);
 
     LatLng? point(dynamic value) {
       if (value is! Map) return null;
@@ -228,5 +233,103 @@ class RideOffer {
       destinationLocation: point(data['destination']),
       scheduledAt: rideScheduledAt(data),
     );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Règles pures sur une course vue par le chauffeur (testées unitairement).
+// ---------------------------------------------------------------------------
+
+/// Statuts d'une course attribuée encore à mener (approche, prise en charge,
+/// trajet).
+const Set<String> kDriverBusyStatuses = {
+  'accepted',
+  'driver_arrived',
+  'in_progress',
+};
+
+/// La course est attribuée au chauffeur connecté : `assignedToYou` de l'API
+/// quand il est présent, sinon comparaison de `driverId` (identifiant du
+/// profil chauffeur, pas de l'utilisateur).
+bool rideAssignedToMe(Map<String, dynamic> ride, String? myDriverId) {
+  final flag = ride['assignedToYou'];
+  if (flag is bool) return flag;
+  final driverId = ride['driverId']?.toString();
+  return driverId != null &&
+      myDriverId != null &&
+      myDriverId.isNotEmpty &&
+      driverId == myDriverId;
+}
+
+/// La course n'est plus (ou pas) attribuée au chauffeur connecté : remise en
+/// recherche, ou attribuée à un autre. Le détail renvoyé aux autres candidats
+/// peut être minimal (`id`, `status`, `assignedToYou: false`) : aucun autre
+/// champ n'est requis.
+bool rideAssignedToOther(Map<String, dynamic> ride, String? myDriverId) {
+  final status = ride['status']?.toString();
+  if (status == 'searching') return false;
+  if (ride['assignedToYou'] == false) {
+    return status != 'cancelled' && status != 'expired';
+  }
+  final driverId = ride['driverId']?.toString();
+  return driverId != null &&
+      myDriverId != null &&
+      myDriverId.isNotEmpty &&
+      driverId != myDriverId;
+}
+
+/// Issue d'une course pour un chauffeur candidat (écran de détail).
+enum CandidateRideOutcome {
+  /// Toujours en recherche : rien à faire.
+  open,
+
+  /// Le passager a accepté l'offre de ce chauffeur.
+  assignedToMe,
+
+  /// Attribuée à un autre chauffeur.
+  assignedToOther,
+  cancelled,
+  expired,
+}
+
+CandidateRideOutcome candidateRideOutcome(
+    Map<String, dynamic> ride, String? myDriverId) {
+  final status = ride['status']?.toString();
+  if (status == null || status == 'searching') return CandidateRideOutcome.open;
+  if (status == 'cancelled') return CandidateRideOutcome.cancelled;
+  if (status == 'expired') return CandidateRideOutcome.expired;
+  if (rideAssignedToMe(ride, myDriverId)) {
+    return CandidateRideOutcome.assignedToMe;
+  }
+  return CandidateRideOutcome.assignedToOther;
+}
+
+/// Course que le chauffeur connecté doit encore mener ou encaisser :
+/// attribuée à lui, en cours, ou terminée et pas encore réglée.
+bool isDriverActiveRide(Map<String, dynamic> ride, String? myDriverId) {
+  if (!rideAssignedToMe(ride, myDriverId)) return false;
+  final status = ride['status']?.toString();
+  if (kDriverBusyStatuses.contains(status)) return true;
+  return status == 'completed' && ride['isPaid'] != true;
+}
+
+/// Message affiché au chauffeur quand sa course est annulée, selon
+/// `cancelledBy` (passenger | driver | admin | system) et `cancelReason`.
+String rideCancelledMessage(Map<String, dynamic> ride) {
+  final reason = ride['cancelReason']?.toString().trim() ?? '';
+  switch (ride['cancelledBy']?.toString()) {
+    case 'passenger':
+      return 'La course a été annulée par le passager.';
+    case 'admin':
+      return 'La course a été annulée par l\'équipe Moovi.';
+    case 'system':
+      return reason.isEmpty
+          ? 'La course a été annulée automatiquement.'
+          : 'La course a été annulée automatiquement : '
+              '${reason.replaceFirst(RegExp(r'\.+$'), '')}.';
+    case 'driver':
+      return 'Vous avez annulé cette course.';
+    default:
+      return 'La course a été annulée.';
   }
 }

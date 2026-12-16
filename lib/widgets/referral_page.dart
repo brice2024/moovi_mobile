@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import '../services/api_client.dart';
 import '../services/contact_service.dart';
+import '../theme/moovi_countries.dart';
 
 /// Parrainage : code à partager, gains, filleuls et saisie du code d'un parrain.
 ///
@@ -50,11 +51,10 @@ class _ReferralPageState extends State<ReferralPage> {
     }
   }
 
-  String _money(dynamic amount) {
-    final currency = _data?['currency']?.toString() ?? 'XAF';
-    final label = currency == 'XAF' || currency == 'XOF' ? 'FCFA' : currency;
-    return '${asNum(amount)?.toInt() ?? 0} $label';
-  }
+  /// Montant dans la monnaie renvoyée par l'API (sinon celle de
+  /// l'utilisateur), avec séparateur de milliers : « 1 000 FCFA ».
+  String _money(dynamic amount) =>
+      formatMoney(asNum(amount), currency: _data?['currency']?.toString());
 
   String get _code => _data?['referralCode']?.toString() ?? '';
 

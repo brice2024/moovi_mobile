@@ -775,6 +775,54 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
   VehicleKind get _kind =>
       vehicleKindForRideType(_ride['rideType']?.toString() ?? widget.rideType);
 
+  /// Course Confort : libellé « CONFORT » au-dessus du véhicule (la
+  /// silhouette est celle de la voiture).
+  bool get _isConfort =>
+      RideType.tryParse(_ride['rideType'] ?? widget.rideType) ==
+      RideType.confort;
+
+  /// Marque, modèle et plaque du véhicule, précédés de « ★ CONFORT » pour
+  /// une course Confort.
+  Widget _vehicleDetails(String text,
+      {required double fontSize, required double lineHeight}) {
+    final details = Text(
+      text,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: fontSize,
+        height: lineHeight,
+        fontWeight: FontWeight.w500,
+        color: MooviColors2.brown,
+      ),
+    );
+    if (!_isConfort) return details;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.star_rounded,
+                size: 14, color: RideTypeIcon.badgeColor),
+            const SizedBox(width: 4),
+            Text(
+              RideType.confort.label.toUpperCase(),
+              style: MooviText.mono(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                color: MooviColors2.action,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 2),
+        details,
+      ],
+    );
+  }
+
   Set<Marker> _markers() {
     final kind = _kind;
     final inTrip =
@@ -1054,17 +1102,8 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
                   Image.asset(vehicleTopAsset(_kind), height: 46),
                   const SizedBox(width: 12),
                   Flexible(
-                    child: Text(
-                      vehicleText,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 14,
-                        height: 1.2,
-                        fontWeight: FontWeight.w500,
-                        color: MooviColors2.brown,
-                      ),
-                    ),
+                    child: _vehicleDetails(vehicleText,
+                        fontSize: 14, lineHeight: 1.2),
                   ),
                 ],
               ),
@@ -1075,17 +1114,8 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
                   Image.asset(vehicleTopAsset(_kind), height: 88),
                   const SizedBox(width: 16),
                   Flexible(
-                    child: Text(
-                      vehicleText,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 26,
-                        height: 1.15,
-                        fontWeight: FontWeight.w500,
-                        color: MooviColors2.brown,
-                      ),
-                    ),
+                    child: _vehicleDetails(vehicleText,
+                        fontSize: 26, lineHeight: 1.15),
                   ),
                 ],
               ),

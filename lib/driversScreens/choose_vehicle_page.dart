@@ -1,29 +1,60 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../functions.dart' show RideType;
 import '../theme/moovi_tokens.dart';
+import '../userScreens/ride/vehicle_markers.dart' show RideTypeIcon;
 import 'car_infos.dart';
 import 'moto_infos.dart';
 import 'test/driver_theme.dart';
 
-enum VehicleType { car, moto }
+/// Type de véhicule du chauffeur (`vehicleType` de l'API : `voiture`,
+/// `confort` ou `moto`).
+enum VehicleType {
+  car(RideType.voiture),
+  confort(RideType.confort),
+  moto(RideType.moto);
 
-/// « Choisissez votre véhicule » (maquette 107) : voiture ou moto.
+  const VehicleType(this.rideType);
+
+  /// Catégorie correspondante (libellé, icône).
+  final RideType rideType;
+
+  /// Valeur envoyée à l'API (`vehicleType`).
+  String get apiValue => rideType.apiValue;
+
+  /// Type lu depuis l'API, null si la valeur est absente ou inconnue.
+  static VehicleType? fromApi(Object? value) {
+    final type = RideType.tryParse(value);
+    if (type == null) return null;
+    return values.firstWhere((v) => v.rideType == type);
+  }
+}
+
+/// « Choisissez votre véhicule » (maquette 107) : voiture, confort ou moto.
+/// [initial] : véhicule actuel, présélectionné lors d'un changement de
+/// véhicule.
 class ChooseVehiclePage extends StatefulWidget {
-  const ChooseVehiclePage({super.key});
+  const ChooseVehiclePage({super.key, this.initial});
+
+  final VehicleType? initial;
 
   @override
   State<ChooseVehiclePage> createState() => _ChooseVehiclePageState();
 }
 
 class _ChooseVehiclePageState extends State<ChooseVehiclePage> {
-  VehicleType? _selected;
+  late VehicleType? _selected = widget.initial;
 
   void _open(VehicleType type) {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => type == VehicleType.moto ? const Motoinfos() : const Carinfos(),
+        builder: (_) => switch (type) {
+          VehicleType.car => const Carinfos(),
+          VehicleType.confort => const Confortinfos(),
+          VehicleType.moto => const Motoinfos(),
+        },
       ),
     );
   }
@@ -56,16 +87,21 @@ class _ChooseVehiclePageState extends State<ChooseVehiclePage> {
                   ),
                   const SizedBox(height: 44),
                   _VehicleCard(
-                    icon: Icons.directions_car_rounded,
-                    title: 'Voiture',
+                    type: VehicleType.car,
                     subtitle: 'Transport de personnes',
                     selected: _selected == VehicleType.car,
                     onTap: () => setState(() => _selected = VehicleType.car),
                   ),
                   const SizedBox(height: 18),
                   _VehicleCard(
-                    icon: Icons.two_wheeler_rounded,
-                    title: 'Moto',
+                    type: VehicleType.confort,
+                    subtitle: 'Véhicule haut de gamme, plus d\'espace',
+                    selected: _selected == VehicleType.confort,
+                    onTap: () => setState(() => _selected = VehicleType.confort),
+                  ),
+                  const SizedBox(height: 18),
+                  _VehicleCard(
+                    type: VehicleType.moto,
                     subtitle: 'Transport léger ou livraison',
                     selected: _selected == VehicleType.moto,
                     onTap: () => setState(() => _selected = VehicleType.moto),
@@ -91,15 +127,13 @@ class _ChooseVehiclePageState extends State<ChooseVehiclePage> {
 
 class _VehicleCard extends StatelessWidget {
   const _VehicleCard({
-    required this.icon,
-    required this.title,
+    required this.type,
     required this.subtitle,
     required this.selected,
     required this.onTap,
   });
 
-  final IconData icon;
-  final String title;
+  final VehicleType type;
   final String subtitle;
   final bool selected;
   final VoidCallback onTap;
@@ -127,18 +161,19 @@ class _VehicleCard extends StatelessWidget {
               Container(
                 width: 56,
                 height: 56,
+                alignment: Alignment.center,
                 decoration: BoxDecoration(
                   color: MooviColors2.chipGrey,
                   borderRadius: BorderRadius.circular(14),
                 ),
-                child: Icon(icon, size: 30, color: MooviColors2.orange),
+                child: RideTypeIcon(type.rideType, size: 30, color: MooviColors2.orange),
               ),
               const SizedBox(width: 20),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(title,
+                    Text(type.rideType.label,
                         style: const TextStyle(
                           fontSize: 19,
                           fontWeight: FontWeight.w500,

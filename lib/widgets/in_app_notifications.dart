@@ -22,9 +22,10 @@ class InAppNotifications {
   final navigatorKey = GlobalKey<NavigatorState>();
   StreamSubscription<RealtimeEvent>? _sub;
 
-  /// Point d'extension pour les écrans de course (suivi passager, course
-  /// active chauffeur…) : renvoie `true` si la notification a été prise en
-  /// charge (navigation faite), sinon la liste des notifications s'ouvre.
+  /// Point d'extension pour les écrans de course : renvoie `true` si la
+  /// notification a été prise en charge (navigation faite ou lancée), sinon
+  /// la liste des notifications s'ouvre. Affecté au démarrage par
+  /// `DriverPresence.init` (course active du chauffeur).
   bool Function(String? type, String? rideId)? rideRouteHandler;
 
   /// Vrai une fois l'`AuthWrapper` affiché (après le splash) : avant, une
@@ -32,6 +33,11 @@ class InAppNotifications {
   /// en attente pour ne pas être recouverte par la navigation du splash.
   bool _ready = false;
   _PendingOpen? _pending;
+  final _readyCompleter = Completer<void>();
+
+  /// Se termine quand l'`AuthWrapper` est affiché ([markReady]) : un écran
+  /// ouvert avant serait recouvert par la navigation du splash.
+  Future<void> get ready => _readyCompleter.future;
 
   void init() {
     _sub ??= RealtimeService.instance
@@ -41,6 +47,7 @@ class InAppNotifications {
   /// Appelé par l'AuthWrapper après sa première image.
   void markReady() {
     _ready = true;
+    if (!_readyCompleter.isCompleted) _readyCompleter.complete();
     final pending = _pending;
     _pending = null;
     if (pending != null) {
@@ -70,10 +77,11 @@ class InAppNotifications {
       return;
     }
     if (rideRouteHandler?.call(type, rideId) ?? false) return;
-    _openNotifications();
+    openNotificationsList();
   }
 
-  void _openNotifications() {
+  /// Ouvre la liste des notifications.
+  void openNotificationsList() {
     final nav = navigatorKey.currentState;
     if (nav == null) return;
     nav.push(MaterialPageRoute(builder: (_) => const NotificationsPage()));
@@ -91,7 +99,7 @@ class InAppNotifications {
       final raw = data['ride'] is Map ? data['ride'] : data;
       ride = Map<String, dynamic>.from(raw as Map);
     } catch (_) {
-      _openNotifications();
+      openNotificationsList();
       return;
     }
     final nav = navigatorKey.currentState;

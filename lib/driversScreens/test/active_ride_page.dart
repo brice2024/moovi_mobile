@@ -11,6 +11,7 @@ import '../../services/contact_service.dart';
 import '../../services/driver_presence.dart';
 import '../../services/driver_service.dart';
 import '../../services/itinéraire/directions_service.dart';
+import '../../services/session.dart';
 import '../../theme/moovi_countries.dart';
 import '../../theme/moovi_tokens.dart';
 import '../../widgets/ride_chat_page.dart';
@@ -99,7 +100,8 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
       if (mounted) setState(() => _mapStyle = s);
     });
     DriverPresence.openActiveRideId = widget.offer.id;
-    // Position transmise au passager pendant toute la course.
+    // Position transmise au passager pendant toute la course (relancée aussi
+    // quand la course est reprise après une fermeture de l'application).
     DriverService.instance.startLocationHeartbeat();
     _listenToRide();
     _loadRoute();
@@ -150,6 +152,10 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
   void dispose() {
     if (DriverPresence.openActiveRideId == widget.offer.id) {
       DriverPresence.openActiveRideId = null;
+      // Course fermée : position plus partagée si le chauffeur n'est pas en
+      // ligne (disponibilité relue sur le serveur, qui le remet en ligne à
+      // la fin de la course).
+      DriverPresence.instance.onActiveRideClosed();
     }
     _rideSub?.cancel();
     _positionTimer?.cancel();
@@ -164,6 +170,20 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
         DriverService.instance.streamRide(widget.offer.id).listen((data) {
       if (!mounted) return;
       final status = data['status']?.toString();
+      if (status == 'cancelled' && _currentStep != ActiveRideStep.completed) {
+        // Message selon l'auteur : passager, équipe Moovi ou système.
+        _leave(rideCancelledMessage(data));
+        return;
+      }
+      // Course remise en recherche / attribuée à un autre chauffeur : le
+      // détail est alors minimal (id, status, assignedToYou), on n'en lit
+      // rien d'autre.
+      final mine = DriverService.instance.cachedDriver?['id']?.toString() ??
+          AppSession.instance.currentUser?.driverId;
+      if (status == 'searching' || rideAssignedToOther(data, mine)) {
+        _leave("Cette course n'est plus attribuée à votre compte.");
+        return;
+      }
       setState(() {
         _ride = RideOffer.fromApi(data).copyClientFrom(_ride);
         _amountDue = asNum(data['amountDue'])?.toInt();
@@ -174,7 +194,8 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
           _platformCommission = commission;
         }
         if (data['isPaid'] == true) _isPaid = true;
-        // Le téléphone du passager n'est transmis qu'au chauffeur attribué.
+        // Le téléphone du passager n'est transmis qu'au chauffeur attribué,
+        // et plus du tout une fois la course terminée ou annulée.
         _clientPhone = data['clientPhone']?.toString() ?? _clientPhone;
         // Le serveur fait foi (ex. réponse perdue après un changement d'étape).
         if (status != null && status != 'cancelled') {
@@ -182,18 +203,6 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
           if (serverStep.index > _currentStep.index) _currentStep = serverStep;
         }
       });
-
-      if (status == 'cancelled' && _currentStep != ActiveRideStep.completed) {
-        _leave('La course a été annulée par le passager.');
-        return;
-      }
-      // Course remise en recherche / attribuée à un autre chauffeur.
-      final driverId = data['driverId']?.toString();
-      final mine = DriverService.instance.cachedDriver?['id']?.toString();
-      if (status == 'searching' ||
-          (driverId != null && mine != null && driverId != mine)) {
-        _leave("Cette course n'est plus attribuée à votre compte.");
-      }
     }, onError: (e) {
       if (!mounted) return;
       showDriverSnack(
@@ -652,8 +661,16 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
           child: MonoLabel(_stepLabel,
               size: 10, weight: FontWeight.w700, color: MooviColors2.orange),
         ),
-        if (_ride.scheduledAt != null)
+        // Course Confort (un véhicule Confort assure aussi des courses
+        // Voiture) : puce de catégorie.
+        if (_ride.isConfort) ...[
+          const SizedBox(width: 8),
+          VehicleTypeChip(type: _ride.type),
+        ],
+        if (_ride.scheduledAt != null) ...[
+          const SizedBox(width: 8),
           ScheduledBadge(_ride.scheduledAt!, compact: true),
+        ],
       ]),
       const SizedBox(height: 12),
       Row(children: [

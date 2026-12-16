@@ -8,6 +8,7 @@ import '../../services/api_client.dart';
 import '../../services/session.dart';
 import '../../theme/moovi_countries.dart';
 import '../../theme/moovi_tokens.dart';
+import '../../userScreens/ride/vehicle_markers.dart' show RideTypeIcon;
 
 // -----------------------------------------------------------------------------
 // Composants communs de l'espace chauffeur et du wallet (maquettes 102-116) :
@@ -419,26 +420,29 @@ class MooviEstimateChip extends StatelessWidget {
       );
 }
 
-/// Puce « VOITURE » / « MOTO ».
+/// Puce « VOITURE » / « CONFORT » / « MOTO » (Confort : voiture étoilée).
 class VehicleTypeChip extends StatelessWidget {
-  const VehicleTypeChip({super.key, required this.isMoto});
-  final bool isMoto;
+  const VehicleTypeChip({super.key, required this.type});
+  final RideType type;
 
   @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: isMoto ? MooviColors2.chipGrey : MooviColors2.peach,
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(isMoto ? Icons.two_wheeler_rounded : Icons.directions_car_rounded,
-              size: 15, color: isMoto ? MooviColors2.ink : MooviColors2.orange),
-          const SizedBox(width: 6),
-          MonoLabel(isMoto ? 'MOTO' : 'VOITURE',
-              size: 10, weight: FontWeight.w700, color: MooviColors2.orange),
-        ]),
-      );
+  Widget build(BuildContext context) {
+    final isMoto = type.isMoto;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: isMoto ? MooviColors2.chipGrey : MooviColors2.peach,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        RideTypeIcon(type,
+            size: 15, color: isMoto ? MooviColors2.ink : MooviColors2.orange),
+        const SizedBox(width: 6),
+        MonoLabel(type.label.toUpperCase(),
+            size: 10, weight: FontWeight.w700, color: MooviColors2.orange),
+      ]),
+    );
+  }
 }
 
 /// Trait vertical pointillé (liaison départ → destination).

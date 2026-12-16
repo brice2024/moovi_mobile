@@ -16,7 +16,6 @@ import '../driver_docs_verification_page.dart';
 import '../wallet/driver_wallet_page.dart';
 import '../wallet/recharge_wallet_page.dart';
 import '../wallet/wallet_widgets.dart';
-import 'active_ride_page.dart';
 import 'driver_profile_page.dart';
 import 'driver_theme.dart';
 import 'ride_details_page.dart';
@@ -39,9 +38,20 @@ class _OffersPageState extends State<OffersPage> {
   final _onlineNotifier = ValueNotifier<bool>(false);
   final _switchingNotifier = ValueNotifier<bool>(false);
 
+  /// Position réelle du chauffeur : flux de position du mode chauffeur
+  /// ([DriverService.position]), sinon relevé GPS à l'ouverture. Null sans
+  /// fix GPS : jamais remplacée par une position par défaut.
   LatLng? _driverLocation;
   GoogleMapController? _mapController;
   String? _mapStyle;
+
+  /// Positions utilisées au dernier chargement des courses et des zones :
+  /// au-delà de [_reloadDistanceMeters], la liste (distances, tri) et les
+  /// zones d'affluence sont rechargées.
+  LatLng? _ridesLoadedAt;
+  LatLng? _zonesLoadedAt;
+  static const _reloadDistanceMeters = 300.0;
+  final _ridesRefresh = LiveRefresh();
 
   StreamSubscription<RealtimeEvent>? _offlineSub;
   StreamSubscription<Map<String, dynamic>>? _walletSub;
@@ -51,12 +61,17 @@ class _OffersPageState extends State<OffersPage> {
 
   /// Flux des courses disponibles, recréé à chaque passage en ligne (un flux
   /// `liveApi` ne peut être écouté qu'une fois).
-  Stream<List<Map<String, dynamic>>>? _rides;
+  Stream<AvailableRides>? _rides;
 
-  Stream<List<Map<String, dynamic>>> _newRidesStream() => DriverService.instance
+  Stream<AvailableRides> _newRidesStream() => DriverService.instance
       .availableRidesStream(
-        latitude: () => _driverLocation?.latitude,
+        // Relu à chaque chargement : position la plus récente.
+        latitude: () {
+          _ridesLoadedAt = _driverLocation;
+          return _driverLocation?.latitude;
+        },
         longitude: () => _driverLocation?.longitude,
+        refresh: _ridesRefresh,
       )
       // Dossier non validé : écran de vérification au lieu d'une liste
       // vide ou d'un message d'erreur.
@@ -71,7 +86,9 @@ class _OffersPageState extends State<OffersPage> {
               !const {
                 'WALLET_BLOCKED',
                 'ACCOUNT_DISABLED',
-                'DRIVER_NOT_REGISTERED'
+                'DRIVER_NOT_REGISTERED',
+                // Pays fermé : message de l'API, pas l'écran de vérification.
+                'COUNTRY_CLOSED',
               }.contains(e.code)));
 
   bool _openingVerification = false;
@@ -80,7 +97,7 @@ class _OffersPageState extends State<OffersPage> {
   void _openVerification() {
     if (_openingVerification || !mounted) return;
     _openingVerification = true;
-    DriverService.instance.stopLocationHeartbeat();
+    _presence.stopHeartbeatUnlessOnRide();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       showDriverSnack(context,
@@ -105,7 +122,9 @@ class _OffersPageState extends State<OffersPage> {
       return;
     }
     try {
-      final zones = await DemandService.instance.zonesNear(_driverLocation);
+      final at = _driverLocation;
+      _zonesLoadedAt = at;
+      final zones = await DemandService.instance.zonesNear(at);
       if (mounted && _isOnline) setState(() => _zones = zones);
     } catch (_) {
       // Réseau : on garde les dernières zones connues.
@@ -123,6 +142,31 @@ class _OffersPageState extends State<OffersPage> {
             strokeWidth: 2,
           ),
       };
+
+  /// Nouvelle position du flux du mode chauffeur : distances, tri et zones
+  /// d'affluence suivent le chauffeur quand il s'est assez déplacé.
+  void _onDriverPosition() {
+    final pos = DriverService.instance.position.value;
+    if (pos == null || !mounted) return;
+    final loc = LatLng(pos.latitude, pos.longitude);
+    final first = _driverLocation == null;
+    _driverLocation = loc;
+    if (first) {
+      setState(() {});
+      _mapController?.animateCamera(CameraUpdate.newLatLng(loc));
+    }
+    if (_rides != null && _movedFrom(_ridesLoadedAt, loc)) {
+      _ridesLoadedAt = loc;
+      unawaited(_ridesRefresh());
+    }
+    if (_isOnline && _movedFrom(_zonesLoadedAt, loc)) unawaited(_refreshZones());
+  }
+
+  static bool _movedFrom(LatLng? from, LatLng to) =>
+      from == null ||
+      Geolocator.distanceBetween(
+              from.latitude, from.longitude, to.latitude, to.longitude) >
+          _reloadDistanceMeters;
 
   /// L'état « en ligne » vient du service global [DriverPresence] : il peut
   /// changer ailleurs (profil, bandeau de l'accueil, serveur). Une offre
@@ -144,6 +188,9 @@ class _OffersPageState extends State<OffersPage> {
     _presence.offersPageVisible = true;
     _setOnlineState(_presence.online.value);
     _presence.online.addListener(_onPresenceChanged);
+    final known = DriverService.instance.position.value;
+    if (known != null) _driverLocation = LatLng(known.latitude, known.longitude);
+    DriverService.instance.position.addListener(_onDriverPosition);
     // Zones d'affluence : rafraîchies chaque minute, et dès qu'une notice
     // « zone d'affluence » arrive.
     _zonesTimer =
@@ -156,17 +203,23 @@ class _OffersPageState extends State<OffersPage> {
       if (mounted) setState(() => _mapStyle = s);
     });
     // Le serveur peut passer le chauffeur hors ligne (signal GPS perdu,
-    // dossier suspendu…) : l'interrupteur suit immédiatement.
+    // portefeuille bloqué…) : l'interrupteur suit immédiatement. Seul
+    // `driver:offline` (room du chauffeur) compte : `driverId` des diffusions
+    // de la carte passagers est opaque.
     _offlineSub = RealtimeService.instance
-        .on(const {'driver:offline', 'driver:availability_changed'})
+        .on(const {'driver:offline'})
         .where((e) =>
-            e.data['isAvailable'] == false &&
+            e.data['isAvailable'] != true &&
             // En course : indisponible mais pas « hors ligne ».
             e.data['reason'] != 'on_ride' &&
-            e.data['driverId']?.toString() == _driverId)
+            (e.data['driverId'] == null ||
+                _driverId.isEmpty ||
+                e.data['driverId']?.toString() == _driverId))
         .listen((e) {
-          if (!mounted || !_isOnline || _switching) return;
-          DriverService.instance.stopLocationHeartbeat();
+          // DriverPresence a déjà pu passer l'état à « hors ligne » : le
+          // message est affiché ici quand même.
+          if (!mounted || _switching) return;
+          _presence.stopHeartbeatUnlessOnRide();
           setState(() {
             _setOnlineState(false);
             _rides = null;
@@ -191,6 +244,7 @@ class _OffersPageState extends State<OffersPage> {
   void dispose() {
     _offlineSub?.cancel();
     _presence.online.removeListener(_onPresenceChanged);
+    DriverService.instance.position.removeListener(_onDriverPosition);
     _zonesTimer?.cancel();
     _zoneNoticeSub?.cancel();
     _presence.offersPageVisible = false;
@@ -216,23 +270,13 @@ class _OffersPageState extends State<OffersPage> {
   Future<void> _init() async {
     await _initDriverLocation();
     if (!mounted) return;
-    // Reprend une course déjà acceptée (application relancée en cours de course).
+    // Reprend une course déjà acceptée (si DriverPresence ne l'a pas déjà
+    // rouverte à l'ouverture de session) et attend sa fin.
     try {
       final active = await DriverService.instance.getActiveRide(role: 'driver');
-      if (active != null &&
-          mounted &&
-          DriverPresence.openActiveRideId != active['id']?.toString()) {
-        DriverPresence.openActiveRideId = active['id']?.toString();
-        await Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (_) => ActiveRidePage(
-              offer: RideOffer.fromApi(active),
-              agreedPrice: asNum(active['finalPrice'])?.toInt(),
-              initialStatus: active['status']?.toString(),
-            ),
-          ),
-        );
+      if (active != null && mounted) {
+        final opened = _presence.openActiveRide(active);
+        if (opened != null) await opened;
       }
     } catch (_) {}
     // Entrer dans l'espace chauffeur met en ligne (s'il ne l'était pas déjà).
@@ -248,22 +292,69 @@ class _OffersPageState extends State<OffersPage> {
     _refreshZones();
   }
 
+  /// Premier relevé GPS (le flux du mode chauffeur prend ensuite le relais).
+  /// Sans fix, [_driverLocation] reste null : la carte s'ouvre sur la
+  /// capitale du pays, mais cette position n'est jamais envoyée à l'API.
   Future<void> _initDriverLocation() async {
+    Position? pos;
     try {
       var permission = await Geolocator.checkPermission();
       if (permission == LocationPermission.denied) {
         permission = await Geolocator.requestPermission();
       }
-      final pos = await Geolocator.getCurrentPosition()
+      pos = await Geolocator.getCurrentPosition()
           .timeout(const Duration(seconds: 5));
-      final loc = LatLng(pos.latitude, pos.longitude);
-      if (mounted) {
-        setState(() => _driverLocation = loc);
-        _mapController?.animateCamera(CameraUpdate.newLatLng(loc));
-      }
     } catch (_) {
-      // Position par défaut : capitale du pays de l'utilisateur.
+      try {
+        pos = await Geolocator.getLastKnownPosition();
+      } catch (_) {}
     }
+    if (pos == null) return;
+    // Notifie [_onDriverPosition] (carte, liste, zones).
+    DriverService.instance.rememberPosition(pos);
+    if (_driverLocation == null && mounted) {
+      final loc = LatLng(pos.latitude, pos.longitude);
+      setState(() => _driverLocation = loc);
+      _mapController?.animateCamera(CameraUpdate.newLatLng(loc));
+    }
+  }
+
+  /// Invite « Activer la localisation » (liste vide, `locationRequired`) :
+  /// service de localisation, permission, puis nouveau relevé.
+  Future<void> _enableLocation() async {
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        await Geolocator.openLocationSettings();
+        return;
+      }
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.deniedForever) {
+        await Geolocator.openAppSettings();
+        return;
+      }
+      if (permission == LocationPermission.denied) return;
+    } catch (_) {}
+    await _initDriverLocation();
+    final loc = _driverLocation;
+    if (loc == null) {
+      if (mounted) {
+        showDriverSnack(context,
+            'Position introuvable pour le moment : vérifiez que la localisation est activée.',
+            error: true);
+      }
+      return;
+    }
+    try {
+      await DriverService.instance.updateLocation(loc.latitude, loc.longitude);
+    } catch (_) {}
+    // Relance le flux de position du mode chauffeur (permission accordée).
+    if (DriverService.instance.isSharingLocation) {
+      DriverService.instance.startLocationHeartbeat();
+    }
+    unawaited(_ridesRefresh());
   }
 
   String get _driverId =>
@@ -274,22 +365,27 @@ class _OffersPageState extends State<OffersPage> {
   Future<void> _setOnline(bool online, {bool silent = false}) async {
     if (_switching) return;
     setState(() => _setSwitching(true));
-    final loc = _driverLocation ?? defaultMapCenter();
+    // Position réelle uniquement : sans fix GPS, la disponibilité part sans
+    // coordonnées (DriverPresence tente encore un relevé).
+    final loc = _driverLocation;
     try {
       // Service global : permission de notifications, position partagée en
       // arrière-plan, état visible dans toute l'application.
       final result = await _presence.setOnline(
         online,
-        latitude: loc.latitude,
-        longitude: loc.longitude,
+        latitude: loc?.latitude,
+        longitude: loc?.longitude,
       );
+      // L'espace chauffeur a pu être quitté pendant la requête : le chauffeur
+      // reste dans l'état demandé (géré par DriverPresence).
+      if (!mounted) return;
+      // Basculement déjà en cours ailleurs (profil, accueil) : rien n'a
+      // changé, aucun message ; l'état suivra via [_onPresenceChanged].
+      if (result == null) return;
       // En course, l'API répond {isAvailable: false, onRide: true} : le
       // chauffeur repassera en ligne automatiquement à la fin, ce n'est pas
       // un passage hors ligne.
       final onRide = online && result['onRide'] == true;
-      // L'espace chauffeur a pu être quitté pendant la requête : le chauffeur
-      // reste dans l'état demandé (géré par DriverPresence).
-      if (!mounted) return;
       setState(() {
         _setOnlineState(online);
         _rides = online ? _newRidesStream() : null;
@@ -304,12 +400,16 @@ class _OffersPageState extends State<OffersPage> {
                     : 'Vous êtes HORS LIGNE');
       }
     } on ApiException catch (e) {
-      DriverService.instance.stopLocationHeartbeat();
       if (!mounted) return;
-      setState(() {
-        _setOnlineState(false);
-        _rides = null;
-      });
+      // Passage en ligne refusé : hors ligne (DriverPresence a arrêté le
+      // partage de position, sauf course ouverte). Un passage hors ligne
+      // refusé ne change rien.
+      if (online) {
+        setState(() {
+          _setOnlineState(false);
+          _rides = null;
+        });
+      }
       if (_isNotVerified(e)) {
         _openVerification();
         return;
@@ -402,8 +502,9 @@ class _OffersPageState extends State<OffersPage> {
     return ValueListenableBuilder<WalletInfo?>(
       valueListenable: _wallet,
       builder: (context, w, _) {
-        if (w == null || (!w.isBlocked && !w.isLow))
+        if (w == null || (!w.isBlocked && !w.isLow)) {
           return const SizedBox.shrink();
+        }
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: WalletAlertBanner(
@@ -418,14 +519,19 @@ class _OffersPageState extends State<OffersPage> {
   }
 
   Widget _ridesList(EdgeInsets padding) {
-    return StreamBuilder<List<Map<String, dynamic>>>(
+    return StreamBuilder<AvailableRides>(
       stream: _rides ??= _newRidesStream(),
       builder: (context, snapshot) {
-        final offers = (snapshot.data ?? const <Map<String, dynamic>>[])
+        final data = snapshot.data;
+        final offers = (data ?? const <Map<String, dynamic>>[])
             .map(RideOffer.fromApi)
             .toList();
         final Widget? state;
-        if (snapshot.hasError && !snapshot.hasData) {
+        if (data != null && data.locationRequired && offers.isEmpty) {
+          // Position du chauffeur inconnue de l'API : invite à activer la
+          // localisation, avec le message de l'API.
+          state = _locationPrompt(data.message);
+        } else if (snapshot.hasError && !snapshot.hasData) {
           state = _InfoCard(
             icon: Icons.cloud_off_rounded,
             title: 'Courses indisponibles',
@@ -461,6 +567,37 @@ class _OffersPageState extends State<OffersPage> {
           ],
         );
       },
+    );
+  }
+
+  Widget _locationPrompt(String? message) {
+    final text = (message == null || message.trim().isEmpty)
+        ? 'Activez la localisation pour voir les demandes de courses à '
+            'proximité.'
+        : message;
+    return WhiteCard(
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
+      child: Column(children: [
+        Container(
+          width: 56,
+          height: 56,
+          decoration: const BoxDecoration(
+              color: MooviColors2.peach, shape: BoxShape.circle),
+          child: const Icon(Icons.location_off_outlined,
+              size: 28, color: MooviColors2.orange),
+        ),
+        const SizedBox(height: 12),
+        const Text('Localisation requise',
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 6),
+        Text(text, textAlign: TextAlign.center, style: MooviText.muted),
+        const SizedBox(height: 16),
+        OrangeButton(
+          label: 'Activer la localisation',
+          icon: Icons.my_location_rounded,
+          onPressed: _enableLocation,
+        ),
+      ]),
     );
   }
 
@@ -578,7 +715,7 @@ class OfferCard extends StatelessWidget {
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              VehicleTypeChip(isMoto: offer.isMoto),
+              VehicleTypeChip(type: offer.type),
               const Spacer(),
               Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
                 MonoLabel(offer.priceLabel,

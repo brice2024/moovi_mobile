@@ -172,11 +172,13 @@ class _RideCompletedPageState extends State<RideCompletedPage> {
   /// Pays de la course (champ `country`, ISO alpha-3).
   String? get _countryCode => _ride['country']?.toString();
 
-  /// Mobile Money : absent au Maroc (MAD, espèces uniquement) et dans tout
-  /// pays sans Mobile Money ou non proposé par l'API.
+  /// Mobile Money : absent des pays qui n'en ont pas (table des pays Moovi,
+  /// ex. Maroc : espèces uniquement) et de ceux non proposés par l'API.
   bool get _mobileMoneyAvailable {
     final currency = (_currency ?? currentCurrency()).toUpperCase();
-    if (currency == 'MAD') return false;
+    final country =
+        countryForCode(_countryCode) ?? countryForCurrency(currency);
+    if (country != null && !country.mobileMoney) return false;
     return rideMobileMoneyCountry(
             countryCode: _countryCode, currency: currency) !=
         null;

@@ -4,12 +4,14 @@ import 'package:moovi/driversScreens/wallet/moovi_format.dart';
 import 'package:moovi/widgets/moovi_scaffold.dart' show MooviHeader;
 
 import '../../driversScreens/test/driver_theme.dart' show MonoLabel, RouteLine;
+import '../../functions.dart' show RideType;
 import '../../services/api_client.dart';
 import '../../services/realtime_service.dart';
 import '../../theme/moovi_countries.dart';
 import '../../theme/moovi_tokens.dart';
 import '../../widgets/moovi_refresh.dart';
 import '../../widgets/user_bottom_nav_bar.dart';
+import '../ride/vehicle_markers.dart' show RideTypeIcon;
 
 /// Onglet « Courses » : courses du passager (`GET /api/users/me/rides`),
 /// actualisées en temps réel et par « tirer pour rafraîchir ».
@@ -151,7 +153,8 @@ class _RideCard extends StatelessWidget {
     final (status, statusColor) = _statusOf(data);
     final rawStatus = data['status']?.toString();
     final inactive = rawStatus == 'cancelled' || rawStatus == 'expired';
-    final isMoto = data['rideType'] == 'moto';
+    final type = RideType.fromApi(data['rideType']);
+    final date = formatRelativeDate(asDate(data['createdAt']));
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -173,11 +176,8 @@ class _RideCard extends StatelessWidget {
                   color: MooviColors2.peach,
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(
-                  isMoto ? Icons.two_wheeler_rounded : Icons.directions_car_rounded,
-                  color: MooviColors2.action,
-                  size: 22,
-                ),
+                alignment: Alignment.center,
+                child: RideTypeIcon(type, color: MooviColors2.action, size: 22),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -194,8 +194,13 @@ class _RideCard extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 2),
-                    MonoLabel(formatRelativeDate(asDate(data['createdAt'])),
-                        size: 10, color: MooviColors2.textGrey),
+                    // Course Confort : catégorie avant la date.
+                    MonoLabel(
+                        type == RideType.confort
+                            ? '${type.label.toUpperCase()} · $date'
+                            : date,
+                        size: 10,
+                        color: MooviColors2.textGrey),
                   ],
                 ),
               ),

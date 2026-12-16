@@ -420,8 +420,9 @@ class _ProfileContentState extends State<_ProfileContent> {
 
   static DocStatus _aggregate(List<DocStatus> statuses) {
     if (statuses.contains(DocStatus.rejected)) return DocStatus.rejected;
-    if (statuses.every((s) => s == DocStatus.verified))
+    if (statuses.every((s) => s == DocStatus.verified)) {
       return DocStatus.verified;
+    }
     if (statuses.contains(DocStatus.missing)) return DocStatus.missing;
     return DocStatus.pending;
   }

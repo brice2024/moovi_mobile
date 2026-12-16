@@ -273,7 +273,14 @@ class _MobileMoneyPaymentSheetState extends State<MobileMoneyPaymentSheet> {
         .listen((statusResult) async {
           if (!mounted) return;
 
-          if (statusResult.isDuplicate) {
+          if (statusResult.isRefunded) {
+            _pollingSubscription?.cancel();
+            setState(() {
+              _isPolling = false;
+              _errorMessage = 'Votre course était déjà réglée : ce second débit '
+                  'vous a été remboursé par Moovi.';
+            });
+          } else if (statusResult.isDuplicate) {
             _pollingSubscription?.cancel();
             setState(() {
               _isPolling = false;

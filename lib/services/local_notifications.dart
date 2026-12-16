@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
+import '../functions.dart' show newRideTitle;
 import '../theme/moovi_countries.dart';
 import '../widgets/in_app_notifications.dart';
 import 'realtime_service.dart';
@@ -219,7 +220,8 @@ class LocalNotifications with WidgetsBindingObserver {
           _price(ride['price'] ?? ride['finalPrice'], ride['currency']);
       final rideId = (ride['id'] ?? e.data['rideId'])?.toString();
       show(MooviNotification(
-        title: 'Nouvelle course${price != null ? ' · $price' : ''}',
+        title: '${newRideTitle(ride['rideType'])}'
+            '${price != null ? ' · $price' : ''}',
         body: '${ride['departureAddress'] ?? 'Départ'} → '
             '${ride['destinationAddress'] ?? 'Destination'}',
         type: 'ride_new',

@@ -1,8 +1,10 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../driversScreens/choose_vehicle_page.dart';
 import '../driversScreens/driver_docs_verification_page.dart';
 import '../driversScreens/wallet/mobile_money_sheet.dart' show MobileMoneyRow;
+import '../functions.dart' show RideType;
 import '../services/api_client.dart';
 import '../services/contact_service.dart';
 import '../services/driver_service.dart';
@@ -248,8 +250,8 @@ class _SupportPageState extends State<SupportPage> {
   }
 }
 
-/// Véhicule du chauffeur et état de validation du dossier
-/// (`GET /api/drivers/me`).
+/// Véhicule du chauffeur (Voiture, Confort ou Moto), état de validation du
+/// dossier (`GET /api/drivers/me`) et changement de véhicule.
 class VehicleInfoPage extends StatefulWidget {
   const VehicleInfoPage({super.key});
 
@@ -267,6 +269,39 @@ class _VehicleInfoPageState extends State<VehicleInfoPage> {
     'pending': ('En attente de validation', Color(0xFFE07B00)),
     'rejected': ('Refusé', MooviColors2.danger),
   };
+
+  /// Changement de véhicule (ex. passage en Confort) : même parcours que
+  /// l'inscription (`POST /api/drivers/register`), après confirmation. Le
+  /// profil est relu au retour.
+  Future<void> _changeVehicle(VehicleType? current) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Changer de véhicule ?'),
+        content: const Text(
+          'Vous passerez hors ligne et votre dossier repassera en '
+          'validation : vous recevrez de nouveau des courses une fois le '
+          'nouveau véhicule validé.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Annuler'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Continuer'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => ChooseVehiclePage(initial: current)));
+    if (mounted) {
+      setState(() => _driver = DriverService.instance.getMyDriver());
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -303,7 +338,7 @@ class _VehicleInfoPageState extends State<VehicleInfoPage> {
                 : const <String, dynamic>{};
             String val(dynamic x) =>
                 (x == null || x.toString().isEmpty) ? '—' : x.toString();
-            final isMoto = d['vehicleType'] == 'moto';
+            final type = RideType.fromApi(d['vehicleType']);
 
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -311,11 +346,11 @@ class _VehicleInfoPageState extends State<VehicleInfoPage> {
                 SettingsCard(
                   children: [
                     SettingsTile(
-                      icon: isMoto
+                      icon: type.isMoto
                           ? Icons.two_wheeler_rounded
                           : Icons.directions_car_rounded,
                       title: '${val(v['brand'])} ${v['model'] ?? ''}'.trim(),
-                      subtitle: isMoto ? 'Moto' : 'Voiture',
+                      subtitle: type.label,
                       showChevron: false,
                     ),
                     SettingsTile(
@@ -362,10 +397,22 @@ class _VehicleInfoPageState extends State<VehicleInfoPage> {
                   ],
                 ),
                 const SizedBox(height: 16),
+                SettingsCard(
+                  children: [
+                    SettingsTile(
+                      icon: Icons.swap_horiz_rounded,
+                      title: 'Changer de véhicule',
+                      subtitle: 'Voiture, Confort ou Moto',
+                      onTap: () =>
+                          _changeVehicle(VehicleType.fromApi(d['vehicleType'])),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
                 const Text(
-                  "Pour changer de véhicule, contactez l'assistance : le "
-                  'nouveau véhicule doit être validé avant de reprendre des '
-                  'courses.',
+                  'Le nouveau véhicule doit être validé avant de reprendre '
+                  "des courses : vous passez hors ligne pendant l'examen "
+                  'du dossier.',
                   style: TextStyle(
                     fontSize: 13,
                     height: 1.4,

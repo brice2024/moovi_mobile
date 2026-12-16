@@ -12,10 +12,30 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// Signature de production : android/key.properties (storeFile, storePassword,
+// keyAlias, keyPassword). Un autre fichier peut être indiqué avec
+// -Pmoovi.keyProperties=<chemin relatif au dossier android> (ex. en CI).
+val keystorePropertiesFile = rootProject.file(
+    (project.findProperty("moovi.keyProperties") as String?) ?: "key.properties"
+)
 val keystoreProperties = Properties()
-val keystorePropertiesFile = rootProject.file("key.properties")
 if (keystorePropertiesFile.exists()) {
-    keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+}
+
+// Problème de configuration de la signature release (null si tout est prêt).
+// Seuls les NOMS des clés manquantes sont cités, jamais leurs valeurs.
+val releaseSigningProblem: String? = run {
+    if (!keystorePropertiesFile.exists()) {
+        return@run "fichier ${keystorePropertiesFile.path} introuvable"
+    }
+    val missing = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+        .filter { (keystoreProperties.getProperty(it) ?: "").isBlank() }
+    if (missing.isNotEmpty()) {
+        return@run "clé(s) absente(s) de ${keystorePropertiesFile.name} : ${missing.joinToString()}"
+    }
+    val store = file(keystoreProperties.getProperty("storeFile"))
+    if (!store.exists()) "keystore introuvable (${store.name})" else null
 }
 
 // Clé du SDK Google Maps natif : jamais écrite en dur dans le dépôt.
@@ -80,12 +100,36 @@ android {
 
     buildTypes {
         release {
-            signingConfig = if (keystorePropertiesFile.exists()) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            // Jamais de repli sur la clé debug : sans signature de production,
+            // le build release échoue (tâche mooviCheckReleaseSigning).
+            if (releaseSigningProblem == null) {
+                signingConfig = signingConfigs.getByName("release")
             }
         }
+    }
+}
+
+// Le build release (APK, App Bundle, `flutter run --release`) échoue avec un
+// message clair si la signature de production n'est pas configurée, au lieu
+// de produire une application signée avec la clé debug.
+val releaseSigningError = releaseSigningProblem
+val mooviCheckReleaseSigning by tasks.registering {
+    group = "verification"
+    description = "Vérifie la configuration de la signature release (key.properties)."
+    doLast {
+        if (releaseSigningError != null) {
+            throw GradleException(
+                "MOOVI : build release impossible, signature de production non configurée " +
+                    "($releaseSigningError). Créez android/key.properties (storeFile, " +
+                    "storePassword, keyAlias, keyPassword) avec le keystore de production, " +
+                    "ou utilisez un build debug."
+            )
+        }
+    }
+}
+tasks.configureEach {
+    if (name == "preReleaseBuild" || name == "assembleRelease" || name == "bundleRelease") {
+        dependsOn(mooviCheckReleaseSigning)
     }
 }
 

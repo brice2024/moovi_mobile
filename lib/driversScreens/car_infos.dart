@@ -1,8 +1,12 @@
+import 'dart:async';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../functions.dart' show RideType;
 import '../services/api_client.dart';
+import '../services/driver_presence.dart';
 import '../services/driver_service.dart';
 import '../theme/moovi_tokens.dart';
 import 'driver_docs_verification_page.dart';
@@ -25,8 +29,29 @@ class Carinfos extends StatelessWidget {
   }
 }
 
-/// Formulaire véhicule commun voiture / moto (maquettes 108 / 109) : marque,
-/// modèle, couleur et plaque, enregistrés par `POST /api/drivers/register`,
+/// Informations du véhicule Confort : même formulaire que la voiture,
+/// enregistré avec `vehicleType: "confort"`.
+class Confortinfos extends StatelessWidget {
+  const Confortinfos({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const VehicleInfoForm(
+      vehicleType: 'confort',
+      title: 'Informations du véhicule Confort',
+      subtitle: 'Renseignez les informations de votre véhicule haut de gamme '
+          'pour commencer à rouler.',
+      brandHint: 'Ex : Toyota',
+      modelHint: 'Ex : RAV4',
+      colorHint: 'Ex : Noir',
+      plateHint: 'Ex : AB-123-CD',
+    );
+  }
+}
+
+/// Formulaire véhicule commun voiture / confort / moto (maquettes 108 / 109) :
+/// marque, modèle, couleur et plaque, enregistrés par
+/// `POST /api/drivers/register` (inscription ou changement de véhicule),
 /// puis permis et carte grise envoyés directement
 /// (`POST /api/drivers/me/documents/<type>`). Les 5 pièces sont ensuite
 /// suivies sur l'écran « Vérification Chauffeur ».
@@ -43,7 +68,7 @@ class VehicleInfoForm extends StatefulWidget {
         'Renseignez les informations de votre véhicule pour commencer à rouler.',
   });
 
-  /// Type de véhicule de l'API : 'voiture' ou 'moto'.
+  /// Type de véhicule de l'API : 'voiture', 'confort' ou 'moto'.
   final String vehicleType;
   final String title;
   final String subtitle;
@@ -75,6 +100,10 @@ class _VehicleInfoFormState extends State<VehicleInfoForm> {
   /// Véhicule déjà enregistré côté API (évite un nouvel appel inutile).
   String? _registered;
 
+  /// Le chauffeur avait déjà un véhicule : l'envoi est un changement de
+  /// véhicule (l'API le met hors ligne et repasse le dossier en validation).
+  bool _hadVehicle = false;
+
   /// `items` du dossier (statut des pièces déjà envoyées).
   Map<String, dynamic> _items = const {};
 
@@ -84,15 +113,22 @@ class _VehicleInfoFormState extends State<VehicleInfoForm> {
     _prefill();
   }
 
-  /// Pré-remplit le formulaire si un véhicule du même type est déjà
-  /// enregistré, et charge l'état des pièces.
+  /// Pré-remplit le formulaire avec le véhicule déjà enregistré s'il est du
+  /// même type, ou d'un type voisin (voiture ↔ confort : même voiture qui
+  /// change de catégorie), et charge l'état des pièces.
   Future<void> _prefill() async {
     try {
       final driver = DriverService.instance.cachedDriver ??
           await DriverService.instance.getMyDriver();
       if (driver == null || !mounted) return;
+      _hadVehicle = true;
       final v = driver['vehicle'];
-      if (driver['vehicleType'] == widget.vehicleType && v is Map) {
+      final current = RideType.tryParse(driver['vehicleType']);
+      final wanted = RideType.fromApi(widget.vehicleType);
+      final sameType = current == wanted;
+      final sameFamily =
+          current != null && current.isMoto == wanted.isMoto;
+      if (sameFamily && v is Map) {
         void fill(TextEditingController c, Object? value) {
           if (c.text.isEmpty && value is String) c.text = value;
         }
@@ -101,7 +137,8 @@ class _VehicleInfoFormState extends State<VehicleInfoForm> {
         fill(_modelCtrl, v['model']);
         fill(_colorCtrl, v['color']);
         fill(_plateCtrl, v['plate'] ?? driver['plate']);
-        _registered = _signature();
+        // Autre catégorie (ex. voiture → confort) : l'envoi reste à faire.
+        if (sameType) _registered = _signature();
       }
       final docs = await DriverService.instance.getDocuments();
       if (mounted) setState(() => _items = driverDocItems(docs));
@@ -147,6 +184,9 @@ class _VehicleInfoFormState extends State<VehicleInfoForm> {
         plate: _plateCtrl.text.trim().toUpperCase(),
       );
       _registered = signature;
+      // Changement de véhicule : l'API a mis le chauffeur hors ligne,
+      // l'interrupteur et le partage de position suivent.
+      if (_hadVehicle) unawaited(DriverPresence.instance.syncFromServer());
       return true;
     } catch (e) {
       _snack("Impossible d'enregistrer le véhicule : ${errorMessage(e)}", error: true);

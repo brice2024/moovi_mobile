@@ -17,18 +17,31 @@ class ContactService {
           const SnackBar(content: Text('Numéro de téléphone indisponible')));
       return;
     }
-    final ok = await launchUrl(Uri(scheme: 'tel', path: number));
+    var ok = false;
+    try {
+      ok = await launchUrl(Uri(scheme: 'tel', path: number));
+    } catch (_) {
+      // Aucune application d'appel (tablette, émulateur) ou lien refusé.
+    }
     if (!ok) {
-      messenger.showSnackBar(SnackBar(content: Text('Appeler le $number')));
+      messenger.showSnackBar(SnackBar(
+          content: Text('Impossible de lancer l\'appel : composez le $number.')));
     }
   }
 
   /// Ouvre un lien dans l'application adaptée (navigateur, WhatsApp, e-mail).
   static Future<void> open(BuildContext context, String url) async {
     final messenger = ScaffoldMessenger.of(context);
-    final ok = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+    var ok = false;
+    try {
+      ok = await launchUrl(Uri.parse(url),
+          mode: LaunchMode.externalApplication);
+    } catch (_) {
+      // Lien mal formé ou aucune application pour l'ouvrir.
+    }
     if (!ok) {
-      messenger.showSnackBar(SnackBar(content: Text('Impossible d\'ouvrir $url')));
+      messenger.showSnackBar(const SnackBar(
+          content: Text('Impossible d\'ouvrir ce lien sur cet appareil.')));
     }
   }
 

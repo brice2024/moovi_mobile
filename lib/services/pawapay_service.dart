@@ -52,28 +52,75 @@ class PawaPayOperator {
       .toList();
 }
 
-/// Pays supporté par PawaPay avec sa devise, indicatif et opérateurs
+/// Pays supporté par PawaPay avec sa devise, indicatif et opérateurs.
+///
+/// Pour un pays où Moovi est ouvert ([PawaPayCountry.moovi]), le code, le
+/// nom, l'indicatif et la devise viennent de `moovi_countries.dart` (source
+/// unique) ; seuls le drapeau, les opérateurs et les montants suggérés sont
+/// propres à PawaPay.
 class PawaPayCountry {
-  final String code; // GAB, CMR, CIV, SEN, BEN, TGO, COD, COG, GHA, KEN, RWA, UGA, ZMB, TZA, MOZ, MWI
-  final String name;
+  const PawaPayCountry({
+    required String code,
+    required String name,
+    required this.flag,
+    required String dialCode,
+    required String currency,
+    required this.operators,
+    required this.suggestedAmounts,
+  })  : moovi = null,
+        _code = code,
+        _name = name,
+        _dialCode = dialCode,
+        _currency = currency;
+
+  /// Pays Moovi : identité lue dans [MooviCountry].
+  const PawaPayCountry.moovi(
+    MooviCountry this.moovi, {
+    required this.flag,
+    required this.operators,
+    required this.suggestedAmounts,
+  })  : _code = null,
+        _name = null,
+        _dialCode = null,
+        _currency = null;
+
+  /// Pays Moovi correspondant, null pour les autres pays PawaPay.
+  final MooviCountry? moovi;
+  final String? _code;
+  final String? _name;
+  final String? _dialCode;
+  final String? _currency;
+
   final String flag;
-  final String dialCode;
-  final String currency;
   final List<PawaPayOperator> operators;
   final List<int> suggestedAmounts;
 
-  const PawaPayCountry({
-    required this.code,
-    required this.name,
-    required this.flag,
-    required this.dialCode,
-    required this.currency,
-    required this.operators,
-    required this.suggestedAmounts,
-  });
+  /// Code ISO alpha-3 : GAB, CMR, CIV, SEN, BEN, TGO, COD, COG, GHA…
+  String get code => moovi?.iso3 ?? _code!;
+  String get name => moovi?.name ?? _name!;
+  String get dialCode => moovi?.dialCode ?? _dialCode!;
+  String get currency => moovi?.currency ?? _currency!;
+
+  /// Même pays avec une autre liste d'opérateurs (ceux acceptés par l'API).
+  PawaPayCountry withOperators(List<PawaPayOperator> list) => moovi != null
+      ? PawaPayCountry.moovi(moovi!,
+          flag: flag, operators: list, suggestedAmounts: suggestedAmounts)
+      : PawaPayCountry(
+          code: code,
+          name: name,
+          flag: flag,
+          dialCode: dialCode,
+          currency: currency,
+          operators: list,
+          suggestedAmounts: suggestedAmounts,
+        );
 }
 
 /// Registre officiel multi-pays PawaPay.
+///
+/// Togo, Gabon et Sénégal sont des pays Moovi : indicatif et devise viennent
+/// de `moovi_countries.dart`. Le Maroc (pays Moovi) n'y figure pas : PawaPay
+/// ne le prend pas en charge.
 ///
 /// Préfixes des pays Moovi (Togo, Gabon, Sénégal) : meilleures tranches
 /// connues, alignées sur la détection de l'API (app/tools/pawapay.py). Ce
@@ -81,12 +128,9 @@ class PawaPayCountry {
 /// opérateur ouvre une nouvelle tranche.
 const List<PawaPayCountry> kPawaPayCountries = [
   // 1. TOGO (Mixx by yas & Moov Africa)
-  PawaPayCountry(
-    code: 'TGO',
-    name: 'Togo',
+  PawaPayCountry.moovi(
+    kTogo,
     flag: '🇹🇬',
-    dialCode: '+228',
-    currency: 'XOF',
     suggestedAmounts: [1000, 2000, 5000, 10000],
     operators: [
       // Togocom / Yas (T-Money, Mixx) : 90 à 93, 70 à 72.
@@ -107,12 +151,9 @@ const List<PawaPayCountry> kPawaPayCountries = [
   ),
 
   // 2. GABON
-  PawaPayCountry(
-    code: 'GAB',
-    name: 'Gabon',
+  PawaPayCountry.moovi(
+    kGabon,
     flag: '🇬🇦',
-    dialCode: '+241',
-    currency: 'XAF',
     suggestedAmounts: [2000, 5000, 10000, 20000],
     // Airtel : 074, 076, 077 (et toute la tranche 07x) ; Moov : 062, 065,
     // 066 (et toute la tranche 06x). Saisie avec ou sans le 0 initial.
@@ -161,12 +202,9 @@ const List<PawaPayCountry> kPawaPayCountries = [
   ),
 
   // 4. SÉNÉGAL
-  PawaPayCountry(
-    code: 'SEN',
-    name: 'Sénégal',
+  PawaPayCountry.moovi(
+    kSenegal,
     flag: '🇸🇳',
-    dialCode: '+221',
-    currency: 'XOF',
     suggestedAmounts: [2000, 5000, 10000, 20000],
     // Orange : 77, 78 ; Free / Yas : 76. Wave n'a pas de tranche (compte
     // rattaché à n'importe quel numéro) : jamais détecté, choisi par
@@ -439,15 +477,7 @@ class PawaPayService {
         if (codes == null) continue;
         final ops = country.operators.where((o) => codes.contains(o.code)).toList();
         if (ops.isEmpty) continue;
-        filtered.add(PawaPayCountry(
-          code: country.code,
-          name: country.name,
-          flag: country.flag,
-          dialCode: country.dialCode,
-          currency: country.currency,
-          operators: ops,
-          suggestedAmounts: country.suggestedAmounts,
-        ));
+        filtered.add(country.withOperators(ops));
       }
       if (filtered.isNotEmpty) countries = filtered;
     } catch (_) {}

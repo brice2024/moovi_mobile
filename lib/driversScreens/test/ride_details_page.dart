@@ -4,7 +4,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 
+import '../../functions.dart';
 import '../../services/api_client.dart';
+import '../../services/driver_presence.dart';
 import '../../services/driver_service.dart';
 import '../../services/realtime_service.dart';
 import '../../services/session.dart';
@@ -34,9 +36,13 @@ class _RideDetailsPageState extends State<RideDetailsPage> {
   StreamSubscription<RealtimeEvent>? _expiredSub;
   bool _isSending = false;
   bool _offerSent = false;
-  bool _offerExpired = false;
   int? _sentPrice;
   String? _mapStyle;
+
+  /// Identifiant de la proposition envoyée (`offer.id` de l'API) et heure
+  /// de son (r)envoi.
+  String? _offerId;
+  DateTime? _sentAt;
 
   /// Fin de validité de la proposition (heure locale corrigée du décalage
   /// d'horloge avec le serveur) et secondes restantes affichées.
@@ -57,14 +63,27 @@ class _RideDetailsPageState extends State<RideDetailsPage> {
       if (mounted) setState(() => _mapStyle = s);
     });
     _listenToRideStatus();
-    // Proposition expirée côté serveur (`ride:offer_expired`).
+    // Proposition expirée côté serveur : `ride:offer_expired` {rideId,
+    // offerId} est aussi envoyé au chauffeur auteur de l'offre.
     _expiredSub = RealtimeService.instance
         .on(const {'ride:offer_expired'})
-        .where((e) =>
-            e.rideId == offer.id &&
-            (e.data['driverId'] == null ||
-                e.data['driverId']?.toString() == _myDriverId))
+        .where(_isMyExpiredOffer)
         .listen((_) => _expire());
+  }
+
+  /// `ride:offer_expired` concerne la proposition envoyée depuis cet écran.
+  bool _isMyExpiredOffer(RealtimeEvent e) {
+    if (e.rideId != offer.id || !_offerSent) return false;
+    final driverId = e.data['driverId']?.toString();
+    if (driverId != null && driverId != _myDriverId) return false;
+    final offerId = e.data['offerId']?.toString();
+    if (offerId != null && _offerId != null && offerId != _offerId) {
+      return false;
+    }
+    // Annonce tardive de l'expiration précédente, juste après un renvoi.
+    final sentAt = _sentAt;
+    return sentAt == null ||
+        DateTime.now().difference(sentAt) > const Duration(seconds: 3);
   }
 
   @override
@@ -116,16 +135,19 @@ class _RideDetailsPageState extends State<RideDetailsPage> {
         Timer.periodic(const Duration(milliseconds: 500), (_) => tick());
   }
 
-  /// La proposition n'a pas été acceptée à temps : on peut en renvoyer une
-  /// tant que la course est en recherche (sinon l'écran se ferme).
+  /// La proposition n'a pas été acceptée à temps (`ride:offer_expired` du
+  /// serveur, ou fin du compte à rebours si le temps réel est coupé) :
+  /// retour à la liste avec un message. Tant que la course est en
+  /// recherche, elle y reste et le chauffeur peut proposer de nouveau.
   void _expire() {
     _countdown?.cancel();
     if (!mounted || !_offerSent) return;
     setState(() {
       _offerSent = false;
-      _offerExpired = true;
       _remaining = 0;
     });
+    _leave('Votre proposition a expiré : le passager n\'a pas répondu à '
+        'temps. Vous pouvez en envoyer une nouvelle depuis la liste.');
   }
 
   /// Identifiant du profil chauffeur (`drivers.id`) : c'est lui que l'API
@@ -139,10 +161,12 @@ class _RideDetailsPageState extends State<RideDetailsPage> {
         DriverService.instance.streamRide(offer.id).listen((data) {
       if (!mounted) return;
       final status = data['status']?.toString();
-      final driverId = data['driverId']?.toString();
+      // Course attribuée à un autre chauffeur : le détail est minimal (id,
+      // status, assignedToYou: false), seuls ces champs sont lus.
+      final outcome = candidateRideOutcome(data, _myDriverId);
 
       // Le client a accepté notre offre : course active.
-      if (status == 'accepted' && driverId != null && driverId == _myDriverId) {
+      if (outcome == CandidateRideOutcome.assignedToMe) {
         _rideSubscription?.cancel();
         Navigator.pushReplacement(
           context,
@@ -158,14 +182,14 @@ class _RideDetailsPageState extends State<RideDetailsPage> {
       }
 
       // Course attribuée à un autre chauffeur, annulée ou expirée.
-      if (status != null && status != 'searching') {
-        final message = switch (status) {
-          'cancelled' => 'Le passager a annulé cette course.',
-          'expired' => 'Cette demande de course a expiré.',
-          _ => 'Course attribuée à un autre chauffeur',
-        };
-        _leave(message);
-      }
+      final message = switch (outcome) {
+        CandidateRideOutcome.open || CandidateRideOutcome.assignedToMe => null,
+        CandidateRideOutcome.cancelled => rideCancelledMessage(data),
+        CandidateRideOutcome.expired => 'Cette demande de course a expiré.',
+        CandidateRideOutcome.assignedToOther =>
+          'Course attribuée à un autre chauffeur',
+      };
+      if (message != null) _leave(message);
     }, onError: (Object e) {
       // Un chauffeur candidat perd l'accès à la course (403 / 404) dès
       // qu'elle est attribuée à un autre chauffeur ou supprimée.
@@ -196,29 +220,47 @@ class _RideDetailsPageState extends State<RideDetailsPage> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _isSending = false);
+      if (e is ApiException && e.code == 'VEHICLE_TYPE_MISMATCH') {
+        // Course d'une catégorie que le véhicule ne peut pas assurer (ex.
+        // course Confort pour un véhicule Voiture) : message de l'API et
+        // retour à la liste, qui ne propose que les courses compatibles.
+        _leave(e.message);
+        return;
+      }
       final String message;
       if (e is ApiException && e.code == 'FIXED_PRICE') {
         message = 'Course à prix fixe : seul le prix de '
             '${offer.money(offer.price)} peut être accepté.';
       } else if (e is ApiException && e.code == 'PRICE_TOO_HIGH') {
         final max = asNum(e.details?['max']) ?? offer.maxOfferPrice;
+        // Pourcentage calculé à partir des montants de l'API.
+        final percent = boundPercentLabel(
+            max, asNum(e.details?['estimate']) ?? offer.estimatedPrice);
         message = max == null
-            ? "Prix trop élevé (130 % de l'estimation au maximum)."
-            : 'Prix trop élevé : maximum ${offer.money(max)} '
-                "(130 % de l'estimation).";
+            ? e.message
+            : 'Prix trop élevé : maximum ${offer.money(max)}'
+                '${percent == null ? '' : ' ($percent de l\'estimation)'}.';
       } else {
+        // Ex. COUNTRY_CLOSED (403), DRIVER_OFFLINE (409),
+        // LOCATION_REQUIRED (422) : message de l'API.
         message = errorMessage(e);
+        if (e is ApiException && e.code == 'DRIVER_OFFLINE') {
+          // Le serveur considère le chauffeur hors ligne : l'interrupteur suit.
+          unawaited(DriverPresence.instance.syncFromServer());
+        }
       }
       showDriverSnack(context, message, error: true);
       return;
     }
 
     if (!mounted) return;
+    final sent = result['offer'] is Map ? result['offer'] as Map : result;
     setState(() {
       _isSending = false;
       _offerSent = true;
-      _offerExpired = false;
       _sentPrice = price;
+      _offerId = (sent['id'] ?? sent['offerId'])?.toString() ?? _offerId;
+      _sentAt = DateTime.now();
     });
     _startCountdown(_expiryFrom(result));
   }
@@ -296,18 +338,26 @@ class _RideDetailsPageState extends State<RideDetailsPage> {
                 child: ListView(
                   padding: const EdgeInsets.fromLTRB(18, 6, 18, 16),
                   children: [
-                    if (offer.scheduledAt != null) ...[
-                      Center(child: ScheduledBadge(offer.scheduledAt!)),
-                      const SizedBox(height: 12),
-                    ],
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        VehicleTypeChip(type: offer.type),
+                        if (offer.scheduledAt != null)
+                          ScheduledBadge(offer.scheduledAt!),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
                     _priceCard(),
                     const SizedBox(height: 16),
                     _mapPreview(pickup),
                     const SizedBox(height: 16),
                     _routeCard(),
-                    if (_offerSent || _offerExpired) ...[
+                    if (_offerSent) ...[
                       const SizedBox(height: 16),
-                      _offerExpired ? _expiredBanner() : _sentBanner(),
+                      _sentBanner(),
                     ],
                   ],
                 ),
@@ -512,34 +562,6 @@ class _RideDetailsPageState extends State<RideDetailsPage> {
         ]),
       );
 
-  Widget _expiredBanner() => Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: MooviColors2.dangerSoft,
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: const Row(children: [
-          Icon(Icons.timer_off_outlined, color: MooviColors2.danger),
-          SizedBox(width: 12),
-          Expanded(
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Proposition expirée',
-                  style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: MooviColors2.danger)),
-              SizedBox(height: 2),
-              Text(
-                  "Le passager n'a pas répondu à temps. La course est "
-                  'toujours en recherche : vous pouvez renvoyer une '
-                  'proposition.',
-                  style: TextStyle(fontSize: 12.5, height: 1.35)),
-            ]),
-          ),
-        ]),
-      );
-
   Widget _buttons() {
     final bottom = MediaQuery.of(context).padding.bottom;
     final padding = EdgeInsets.fromLTRB(16, 10, 16, bottom + 14);
@@ -621,19 +643,6 @@ class _RideDetailsPageState extends State<RideDetailsPage> {
         ),
       ),
     ]);
-    if (!_offerExpired) return Padding(padding: padding, child: row);
-    return Padding(
-      padding: padding,
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        OrangeButton(
-          label: 'Renvoyer une proposition',
-          icon: Icons.refresh_rounded,
-          loading: _isSending,
-          onPressed: () => _submitOffer(_sentPrice ?? offer.price),
-        ),
-        const SizedBox(height: 10),
-        row,
-      ]),
-    );
+    return Padding(padding: padding, child: row);
   }
 }

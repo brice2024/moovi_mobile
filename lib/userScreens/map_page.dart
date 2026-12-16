@@ -385,7 +385,8 @@ class _MapPageState extends State<MapPage> {
   /// Délai d'approche du chauffeur le plus proche de chaque catégorie
   /// jusqu'au point de départ : `arrivalMinutes` de l'API quand le départ
   /// est la position du client (base de la recherche), sinon estimation
-  /// selon la distance.
+  /// selon la distance. Un véhicule Confort compte aussi pour la catégorie
+  /// Voiture (l'API lui propose ces courses).
   Map<String, int?> get _categoryEta {
     final pickup = _shownOrigin ?? _currentPosition;
     final here = _currentPosition;
@@ -399,15 +400,15 @@ class _MapPageState extends State<MapPage> {
       final lat = asNum(d['latitude'])?.toDouble();
       final lng = asNum(d['longitude'])?.toDouble();
       if (lat == null || lng == null) continue;
-      final type =
-          vehicleKindFromData(d) == VehicleKind.moto ? 'moto' : 'voiture';
       final announced = asNum(d['arrivalMinutes'])?.toInt();
       final eta = pickupIsHere && announced != null
           ? announced
           : ContactService.etaMinutes(
               lat, lng, pickup.latitude, pickup.longitude);
-      final best = result[type];
-      if (best == null || eta < best) result[type] = eta;
+      for (final served in rideTypeFromData(d).servedRideTypes) {
+        final best = result[served.apiValue];
+        if (best == null || eta < best) result[served.apiValue] = eta;
+      }
     }
     return result;
   }
@@ -433,9 +434,7 @@ class _MapPageState extends State<MapPage> {
               : 0,
           infoWindow: InfoWindow(
             title: d['vehicleLabel']?.toString() ??
-                (kind == VehicleKind.moto
-                    ? 'Moto disponible'
-                    : 'Voiture disponible'),
+                '${rideTypeFromData(d).label} disponible',
             snippet: d['arrivalMinutes'] != null
                 ? 'à ${d['arrivalMinutes']} min'
                 : null,
@@ -992,6 +991,13 @@ class _MapPageState extends State<MapPage> {
       if (e is ApiException && e.code == 'OFFER_EXPIRED') {
         _onOfferExpired(offer);
         _notify('Cette proposition a expiré');
+        return;
+      }
+      if (e is ApiException && e.code == 'VEHICLE_TYPE_MISMATCH') {
+        // Le véhicule du chauffeur ne correspond plus à la catégorie :
+        // l'API a retiré l'offre, son message invite à en choisir une autre.
+        _onOfferExpired(offer);
+        _notify(e.message);
         return;
       }
       _notify('Impossible de choisir ce chauffeur : ${errorMessage(e)}');
