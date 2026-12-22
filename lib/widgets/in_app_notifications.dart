@@ -8,6 +8,7 @@ import '../services/driver_presence.dart';
 import '../services/realtime_service.dart';
 import '../services/session.dart';
 import 'notifications_page.dart';
+import 'referral_page.dart';
 import 'ride_chat_page.dart';
 
 /// Affiche un bandeau dans l'application à chaque `notification:new` reçu
@@ -40,8 +41,8 @@ class InAppNotifications {
   Future<void> get ready => _readyCompleter.future;
 
   void init() {
-    _sub ??= RealtimeService.instance
-        .on(const {'notification:new'}).listen(_show);
+    _sub ??=
+        RealtimeService.instance.on(const {'notification:new'}).listen(_show);
   }
 
   /// Appelé par l'AuthWrapper après sa première image.
@@ -74,6 +75,12 @@ class InAppNotifications {
     // Nouveau message : ouvrir directement la discussion de la course.
     if (type == 'ride_message' && rideId != null) {
       unawaited(_openChat(rideId));
+      return;
+    }
+    // Parrainage : page « Parraine tes amis » (progression, course gratuite).
+    if (referralNotificationTypes.contains(type)) {
+      navigatorKey.currentState
+          ?.push(MaterialPageRoute(builder: (_) => const ReferralPage()));
       return;
     }
     if (rideRouteHandler?.call(type, rideId) ?? false) return;

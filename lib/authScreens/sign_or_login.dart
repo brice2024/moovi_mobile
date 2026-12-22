@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../services/api_client.dart';
 import '../services/auth.dart';
+import '../services/install_referrer.dart';
 import 'otp_verification.dart';
 
 const String _termsUrl = 'https://mooviride.com/terms';
@@ -60,6 +61,9 @@ class _SignorloginState extends State<Signorlogin> {
   /// Pays sélectionné (par défaut [kDefaultCountry]).
   MooviCountry _country = kDefaultCountry;
   bool _signUp = false;
+
+  /// L'utilisateur a choisi lui-même entre connexion et inscription.
+  bool _modeChosen = false;
   bool _acceptedTerms = false;
   bool _sending = false;
 
@@ -69,6 +73,24 @@ class _SignorloginState extends State<Signorlogin> {
     // Le message « numéro incomplet » n'apparaît qu'en quittant le champ.
     _phoneFocus.addListener(() {
       if (mounted) setState(() {});
+    });
+    _prefillInviteCode();
+  }
+
+  /// Application installée depuis un lien d'invitation (Google Play) et
+  /// jamais connectée depuis : inscription proposée d'office, avec le code
+  /// du parrain prérempli. Rien ne change si l'utilisateur a déjà choisi le
+  /// mode ou commencé à saisir (la lecture peut prendre quelques secondes).
+  Future<void> _prefillInviteCode() async {
+    final referrer = InstallReferrer.instance;
+    final code = await referrer.inviteCode();
+    if (code == null || await referrer.wasUsed()) return;
+    if (!mounted || _sending || _referralController.text.trim().isNotEmpty) {
+      return;
+    }
+    setState(() {
+      _referralController.text = code;
+      if (!_modeChosen && _phoneController.text.isEmpty) _signUp = true;
     });
   }
 
@@ -173,7 +195,10 @@ class _SignorloginState extends State<Signorlogin> {
 
   void _toggleMode() {
     if (_sending) return;
-    setState(() => _signUp = !_signUp);
+    setState(() {
+      _modeChosen = true;
+      _signUp = !_signUp;
+    });
   }
 
   Future<void> _onContinue() async {
@@ -231,9 +256,10 @@ class _SignorloginState extends State<Signorlogin> {
   /// si l'API l'annonce (`GET /api/auth/config`, `phoneLoginWithoutOtp`).
   ///
   /// Renvoie false pour passer au code SMS : réglage à faux, API sans la
-  /// route (404) ou connexion sans code désactivée entre-temps sur le
-  /// serveur (403 `PHONE_LOGIN_DISABLED`). Toute autre erreur (réseau, code
-  /// de parrainage refusé…) est relancée.
+  /// route (404), numéro déjà inscrit (409 `OTP_REQUIRED` : la connexion à un
+  /// compte existant exige toujours le code) ou connexion sans code
+  /// désactivée entre-temps sur le serveur (403 `PHONE_LOGIN_DISABLED`).
+  /// Toute autre erreur (réseau, code de parrainage refusé…) est relancée.
   Future<bool> _loginWithoutOtp(String fullNumber, String? firstName,
       String? lastName, String? referralCode) async {
     final auth = AuthService.instance;
@@ -249,6 +275,9 @@ class _SignorloginState extends State<Signorlogin> {
       );
       return true;
     } on ApiException catch (e) {
+      // Compte déjà inscrit : code SMS obligatoire (le réglage reste valable
+      // pour les nouveaux comptes, on le garde en mémoire).
+      if (e.code == 'OTP_REQUIRED') return false;
       if (e.code != 'PHONE_LOGIN_DISABLED') rethrow;
       auth.clearAuthConfig();
       return false;
@@ -349,9 +378,11 @@ class _SignorloginState extends State<Signorlogin> {
             decoration: _boxDecoration('Nom (facultatif)'),
           ),
           const SizedBox(height: 12),
-          // Code d'un parrain : les deux reçoivent un bonus à la première
-          // course payée du filleul (referralCode de POST /api/auth/otp/verify
-          // ou, temporairement, /api/auth/phone-login).
+          // Code d'un parrain (« Invite 5 amis ») : la 1re course payée du
+          // filleul compte pour la course gratuite du parrain (referralCode
+          // de POST /api/auth/otp/verify ou, temporairement,
+          // /api/auth/phone-login). Prérempli après une installation depuis
+          // un lien d'invitation (InstallReferrer).
           TextField(
             controller: _referralController,
             focusNode: _referralFocus,

@@ -72,6 +72,10 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
   /// Montant réellement à encaisser (après une éventuelle réduction financée par Moovi).
   int get amountToCollect => _amountDue ?? finalPrice;
 
+  /// Course entièrement prise en charge par Moovi (course gratuite du
+  /// parrainage, réduction) : rien à encaisser.
+  bool get _offeredByMoovi => (_amountDue ?? 1) <= 0;
+
   double get _rate => _commissionRate ?? kMooviCommissionRate;
 
   num get _commission => _platformCommission ?? (finalPrice * _rate).round();
@@ -323,6 +327,7 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
     setState(() => _busy = true);
     try {
       // L'API marque la course payée et prélève atomiquement la commission Moovi.
+      final offered = _offeredByMoovi;
       final result =
           await DriverService.instance.confirmCashPayment(widget.offer.id);
       if (!mounted) return;
@@ -333,7 +338,10 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
         context,
         blocked
             ? 'Paiement confirmé. Solde insuffisant : rechargez votre wallet pour reprendre les courses.'
-            : 'Paiement en espèces confirmé. Commission Moovi de ${formatRate(_rate)} prélevée sur votre wallet.',
+            : offered
+                ? 'Course offerte par Moovi : le prix est crédité sur votre wallet '
+                    '(commission Moovi de ${formatRate(_rate)} déduite).'
+                : 'Paiement en espèces confirmé. Commission Moovi de ${formatRate(_rate)} prélevée sur votre wallet.',
         error: blocked,
       );
     } on ApiException catch (e) {
@@ -382,11 +390,18 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
                 color: MooviColors2.orange, size: 30),
           ),
           const SizedBox(height: 14),
-          const Text('Encaissement en espèces',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
+          Text(
+              _offeredByMoovi
+                  ? 'Course offerte par Moovi'
+                  : 'Encaissement en espèces',
+              style:
+                  const TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
           const SizedBox(height: 6),
-          const Text(
-            'Le passager vous remet le montant de la course en espèces.',
+          Text(
+            _offeredByMoovi
+                ? 'Rien à encaisser : Moovi vous verse le prix de la course '
+                    'sur votre portefeuille. Confirmez la fin de la course.'
+                : 'Le passager vous remet le montant de la course en espèces.',
             textAlign: TextAlign.center,
             style: MooviText.muted,
           ),
@@ -428,7 +443,9 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
           ),
           const SizedBox(height: 18),
           OrangeButton(
-            label: 'Confirmer l\'encaissement',
+            label: _offeredByMoovi
+                ? 'Confirmer la fin de la course'
+                : 'Confirmer l\'encaissement',
             icon: Icons.check_circle_outline_rounded,
             onPressed: () {
               Navigator.pop(sheetContext);
@@ -459,10 +476,12 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
           ),
         ActiveRideStep.completed => _isPaid
             ? ('Retour aux courses', Icons.arrow_back_rounded)
-            : (
-                'Encaisser ${formatMoney(amountToCollect, currency: _ride.currency)}',
-                Icons.payments_outlined
-              ),
+            : _offeredByMoovi
+                ? ('Course offerte : confirmer', Icons.card_giftcard_rounded)
+                : (
+                    'Encaisser ${formatMoney(amountToCollect, currency: _ride.currency)}',
+                    Icons.payments_outlined
+                  ),
       };
 
   String get _stepLabel => switch (_currentStep) {

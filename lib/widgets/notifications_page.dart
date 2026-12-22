@@ -8,6 +8,7 @@ import '../services/api_client.dart';
 import '../services/driver_presence.dart';
 import '../services/messaging_service.dart';
 import '../theme/moovi_tokens.dart';
+import 'referral_page.dart';
 
 const _ink = MooviColors2.ink;
 
@@ -44,6 +45,8 @@ class _NotificationsPageState extends State<NotificationsPage> {
         return Icons.cancel_rounded;
       case 'demand_zone':
         return Icons.local_fire_department_rounded;
+      case final t? when referralNotificationTypes.contains(t):
+        return Icons.card_giftcard_rounded;
       default:
         return Icons.directions_car_rounded;
     }
@@ -79,6 +82,8 @@ class _NotificationsPageState extends State<NotificationsPage> {
       'wallet_low' ||
       'wallet_blocked' =>
         const DriverWalletPage(),
+      final t? when referralNotificationTypes.contains(t) =>
+        const ReferralPage(),
       _ => null,
     };
     if (page != null && mounted) {

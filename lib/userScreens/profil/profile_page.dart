@@ -328,7 +328,7 @@ class _ProfileContentState extends State<_ProfileContent> {
               ),
               SettingsTile(
                 icon: Icons.card_giftcard_rounded,
-                title: 'Parrainage',
+                title: 'Parraine tes amis',
                 onTap: () => _push(const ReferralPage()),
               ),
             ],

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 // ignore: deprecated_member_use
@@ -11,6 +12,7 @@ import 'package:moovi/authScreens/otp_verification.dart';
 import 'package:moovi/authScreens/sign_or_login.dart';
 import 'package:moovi/services/api_client.dart';
 import 'package:moovi/services/auth.dart';
+import 'package:moovi/services/install_referrer.dart';
 import 'package:moovi/services/session.dart';
 
 /// Choix du parcours de connexion selon `GET /api/auth/config` : connexion
@@ -94,6 +96,10 @@ void main() {
       ..clock = DateTime.now;
     auth.consumeFreshLogin();
     AppSession.instance.setUser(null);
+    // Installation sans lien d'invitation (sauf mention contraire).
+    InstallReferrer.instance
+      ..readReferrer = (() async => null)
+      ..reset();
     ApiClient.instance
       ..accessToken = null
       ..refreshToken = null;
@@ -114,8 +120,7 @@ void main() {
       expect(await AuthService.instance.resolveLoginFlow(), LoginFlow.otp);
     });
 
-    test('404 (API sans la route) : code SMS, rien gardé en mémoire',
-        () async {
+    test('404 (API sans la route) : code SMS, rien gardé en mémoire', () async {
       serve({});
       expect(await AuthService.instance.resolveLoginFlow(), LoginFlow.otp);
       expect(await AuthService.instance.resolveLoginFlow(), LoginFlow.otp);
@@ -134,8 +139,8 @@ void main() {
       serve({'GET /api/auth/config': () => apiError(500, 'SERVER_ERROR')});
       await expectLater(
         AuthService.instance.resolveLoginFlow(),
-        throwsA(isA<ApiException>()
-            .having((e) => e.statusCode, 'statusCode', 500)),
+        throwsA(
+            isA<ApiException>().having((e) => e.statusCode, 'statusCode', 500)),
       );
     });
 
@@ -183,6 +188,34 @@ void main() {
       expect(AuthService.instance.consumeFreshLogin(), isTrue);
     });
 
+    test('sendOTP : renvoi du code au plus toutes les 60 s', () async {
+      final auth = AuthService.instance;
+      var cooldown = 30;
+      serve({
+        'POST /api/auth/otp/send': () => success({
+              'phoneNumber': phone,
+              'expiresInSeconds': 300,
+              'resendCooldownSeconds': cooldown,
+            }),
+      });
+
+      // Délai plus court venant d'une ancienne API : relevé à 60 s.
+      await auth.sendOTP(phone);
+      expect(auth.resendCooldownSeconds, 60);
+
+      // Délai plus long fixé par le serveur : respecté.
+      cooldown = 120;
+      await auth.sendOTP(phone);
+      expect(auth.resendCooldownSeconds, 120);
+
+      // Champ absent : 60 s.
+      serve({
+        'POST /api/auth/otp/send': () => success({'phoneNumber': phone})
+      });
+      await auth.sendOTP(phone);
+      expect(auth.resendCooldownSeconds, 60);
+    });
+
     test('phoneLogin : compte sans nom complété comme après le code SMS',
         () async {
       serve({
@@ -195,8 +228,8 @@ void main() {
           await AuthService.instance.phoneLogin(phone, firstName: 'Awa');
       expect(calls, ['POST /api/auth/phone-login', 'PATCH /api/users/me']);
       expect(bodies['PATCH /api/users/me'], {'firstName': 'Awa'});
-      expect(headers['PATCH /api/users/me']!['Authorization'],
-          'Bearer access-1');
+      expect(
+          headers['PATCH /api/users/me']!['Authorization'], 'Bearer access-1');
       expect(user.firstName, 'Awa');
     });
   });
@@ -319,6 +352,62 @@ void main() {
       expect(AuthService.instance.currentUser, isNull);
     });
 
+    testWidgets(
+        'installation depuis un lien d\'invitation : inscription proposée, '
+        'code du parrain prérempli et envoyé', (t) async {
+      InstallReferrer.instance.readReferrer = () async =>
+          'utm_source=moovi_invite&utm_campaign=invite_friends&utm_content=PAUL1234';
+      serve({
+        'GET /api/auth/config': () => config(true),
+        'POST /api/auth/phone-login': () => session(),
+      });
+      await pumpScreen(t);
+
+      expect(find.text('Créer mon compte'), findsOneWidget);
+      final fields = find.byType(TextField);
+      expect(t.widget<TextField>(fields.at(2)).controller!.text, 'PAUL1234');
+      await t.enterText(fields.at(0), 'Awa');
+      await fillAndContinue(t, button: 'Créer mon compte');
+
+      expect(bodies['POST /api/auth/phone-login'], {
+        'phoneNumber': phone,
+        'acceptTerms': true,
+        'firstName': 'Awa',
+        'referralCode': 'PAUL1234',
+      });
+      // Après une déconnexion, la connexion n'impose plus l'inscription.
+      expect(await InstallReferrer.instance.wasUsed(), isTrue);
+    });
+
+    testWidgets(
+        'lien d\'invitation déjà utilisé sur l\'appareil : écran de '
+        'connexion habituel', (t) async {
+      FlutterSecureStorage.setMockInitialValues(
+          {'moovi_invite_link_used': '1'});
+      InstallReferrer.instance.readReferrer =
+          () async => 'utm_source=moovi_invite&utm_content=PAUL1234';
+      serve({'GET /api/auth/config': () => config(true)});
+      await pumpScreen(t);
+      expect(find.text('Continuer'), findsOneWidget);
+      expect(find.text('Créer mon compte'), findsNothing);
+    });
+
+    testWidgets(
+        'lien d\'invitation lu tard : le mode choisi par l\'utilisateur '
+        'est gardé', (t) async {
+      final referrer = Completer<String?>();
+      InstallReferrer.instance.readReferrer = () => referrer.future;
+      serve({'GET /api/auth/config': () => config(true)});
+      await pumpScreen(t);
+      await t.tap(find.textContaining('Créer un compte'));
+      await t.pumpAndSettle();
+      await t.tap(find.textContaining('Se connecter'));
+      await t.pumpAndSettle();
+      referrer.complete('utm_source=moovi_invite&utm_content=PAUL1234');
+      await t.pumpAndSettle();
+      expect(find.text('Continuer'), findsOneWidget);
+    });
+
     testWidgets('connexion sans code désactivée entre-temps : code SMS',
         (t) async {
       serve({
@@ -339,7 +428,39 @@ void main() {
       await closeScreens(t);
     });
 
-    testWidgets('AuthWrapper : « Numéro de téléphone vérifié » après la '
+    testWidgets(
+        'compte déjà inscrit (réglage vrai) : code SMS obligatoire, '
+        'réglage gardé pour les nouveaux comptes', (t) async {
+      serve({
+        'GET /api/auth/config': () => config(true),
+        'POST /api/auth/phone-login': () => apiError(409, 'OTP_REQUIRED'),
+        'POST /api/auth/otp/send': () => otpSent(),
+      });
+      await pumpScreen(t);
+      await fillAndContinue(t);
+
+      expect(calls, [
+        'GET /api/auth/config',
+        'POST /api/auth/phone-login',
+        'POST /api/auth/otp/send',
+      ]);
+      expect(bodies['POST /api/auth/otp/send'], {'phoneNumber': phone});
+      expect(find.byType(Otpverification), findsOneWidget);
+      expect(find.byType(SnackBar), findsNothing);
+      expect(AuthService.instance.currentUser, isNull);
+      expect(ApiClient.instance.accessToken, isNull);
+      // Pas de nouvel appel à /config : le réglage reste en mémoire.
+      expect(
+          (await AuthService.instance.fetchAuthConfig()).phoneLoginWithoutOtp,
+          isTrue);
+      expect(calls.where((c) => c == 'GET /api/auth/config'), hasLength(1));
+      // Compte à rebours du renvoi : 60 s même si l'API en annonce 30.
+      expect(AuthService.instance.resendCooldownSeconds, 60);
+      await closeScreens(t);
+    });
+
+    testWidgets(
+        'AuthWrapper : « Numéro de téléphone vérifié » après la '
         'connexion directe', (t) async {
       serve({
         'GET /api/auth/config': () => config(true),

@@ -169,6 +169,10 @@ class _RideCompletedPageState extends State<RideCompletedPage> {
 
   String? get _currency => _ride['currency']?.toString() ?? widget.currency;
 
+  /// Course entièrement prise en charge par Moovi (course gratuite du
+  /// parrainage, réduction) : le chauffeur confirme seulement la fin.
+  bool get _offered => !_isPaid && _amount <= 0;
+
   /// Pays de la course (champ `country`, ISO alpha-3).
   String? get _countryCode => _ride['country']?.toString();
 
@@ -215,11 +219,14 @@ class _RideCompletedPageState extends State<RideCompletedPage> {
           backgroundColor: Colors.white,
           title: const Text('Paiement non confirmé', style: MooviText.heading),
           content: Text(
-            _choice == _PayChoice.cash
-                ? 'Le chauffeur n\'a pas encore confirmé la réception des espèces. '
+            _offered
+                ? 'Le chauffeur n\'a pas encore confirmé la fin de la course. '
                     'Revenir quand même à l\'accueil ?'
-                : 'Le paiement Mobile Money n\'est pas encore confirmé. '
-                    'Revenir quand même à l\'accueil ?',
+                : _choice == _PayChoice.cash
+                    ? 'Le chauffeur n\'a pas encore confirmé la réception des espèces. '
+                        'Revenir quand même à l\'accueil ?'
+                    : 'Le paiement Mobile Money n\'est pas encore confirmé. '
+                        'Revenir quand même à l\'accueil ?',
             style: MooviText.body,
           ),
           actions: [
@@ -275,7 +282,8 @@ class _RideCompletedPageState extends State<RideCompletedPage> {
     final media = MediaQuery.of(context);
     final top = media.padding.top;
     final bottom = media.padding.bottom;
-    final mobileMoney = _mobileMoneyAvailable;
+    // Course offerte par Moovi (montant dû nul) : rien à payer en Mobile Money.
+    final mobileMoney = _mobileMoneyAvailable && !_offered;
     final showMobileMoney =
         mobileMoney && (!_isPaid || _choice == _PayChoice.mobileMoney);
 
@@ -368,11 +376,14 @@ class _RideCompletedPageState extends State<RideCompletedPage> {
                             const _PaidBanner()
                           else
                             _WaitingBanner(
-                              text: _choice == _PayChoice.cash
-                                  ? 'Remettez ${formatMoney(_amount, currency: _currency)} '
-                                      'au chauffeur : il confirme la réception.'
-                                  : 'Validez le paiement sur votre téléphone, ou '
-                                      'touchez « Mobile Money » pour réessayer.',
+                              text: _offered
+                                  ? 'Course offerte par Moovi : rien à payer. '
+                                      'Le chauffeur confirme la fin de la course.'
+                                  : _choice == _PayChoice.cash
+                                      ? 'Remettez ${formatMoney(_amount, currency: _currency)} '
+                                          'au chauffeur : il confirme la réception.'
+                                      : 'Validez le paiement sur votre téléphone, ou '
+                                          'touchez « Mobile Money » pour réessayer.',
                             ),
                           const SizedBox(height: 6),
                           Align(

@@ -6,6 +6,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'api_client.dart';
 import 'driver_service.dart';
+import 'install_referrer.dart';
 import 'push_service.dart';
 import 'session.dart';
 
@@ -57,9 +58,13 @@ class AuthService {
   /// (`OTP_DEBUG_RETURN_CODE=true`), sinon null.
   String? lastDebugOtp;
 
-  /// Délai avant de pouvoir redemander un code (`resendCooldownSeconds`
-  /// renvoyé par l'API au dernier envoi).
-  int resendCooldownSeconds = 30;
+  /// Délai minimal avant de pouvoir redemander un code : 1 minute.
+  static const int minResendCooldownSeconds = 60;
+
+  /// Délai avant de pouvoir redemander un code : `resendCooldownSeconds`
+  /// renvoyé par l'API au dernier envoi, jamais moins de
+  /// [minResendCooldownSeconds].
+  int resendCooldownSeconds = minResendCooldownSeconds;
 
   /// Vrai quand la session vient d'une connexion lancée depuis les écrans
   /// d'authentification ([verifyOTPOrThrow], [phoneLogin]) et non d'une
@@ -184,8 +189,9 @@ class AuthService {
     final data = await ApiClient.instance.request('POST', '/api/auth/otp/send',
         authenticated: false, body: {'phoneNumber': phoneNumber});
     lastDebugOtp = data['debugOtp']?.toString();
+    final fromApi = asNum(data['resendCooldownSeconds'])?.toInt() ?? 0;
     resendCooldownSeconds =
-        asNum(data['resendCooldownSeconds'])?.toInt() ?? resendCooldownSeconds;
+        fromApi > minResendCooldownSeconds ? fromApi : minResendCooldownSeconds;
   }
 
   /// Vérifie le code OTP. Lève une [ApiException] avec le message de l'API
@@ -312,6 +318,8 @@ class AuthService {
       }
     }
     _freshLogin = true;
+    // Lien d'invitation utilisé : la connexion ne proposera plus l'inscription.
+    unawaited(InstallReferrer.instance.markUsed());
     return _setUser(json);
   }
 
