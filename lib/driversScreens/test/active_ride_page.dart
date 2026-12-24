@@ -74,7 +74,11 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
 
   /// Course entièrement prise en charge par Moovi (course gratuite du
   /// parrainage, réduction) : rien à encaisser.
-  bool get _offeredByMoovi => (_amountDue ?? 1) <= 0;
+  bool get _offeredByMoovi => (_amountDue ?? (_sponsored ? 0 : 1)) <= 0;
+
+  /// Moovi Free Ride : prix versé à la main par Moovi (Mobile Money), sans
+  /// commission, après confirmation du passager et validation.
+  bool get _sponsored => _ride.sponsored;
 
   double get _rate => _commissionRate ?? kMooviCommissionRate;
 
@@ -338,10 +342,14 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
         context,
         blocked
             ? 'Paiement confirmé. Solde insuffisant : rechargez votre wallet pour reprendre les courses.'
-            : offered
-                ? 'Course offerte par Moovi : le prix est crédité sur votre wallet '
-                    '(commission Moovi de ${formatRate(_rate)} déduite).'
-                : 'Paiement en espèces confirmé. Commission Moovi de ${formatRate(_rate)} prélevée sur votre wallet.',
+            : offered && _sponsored
+                ? 'Course sponsorisée clôturée : Moovi vous versera '
+                    '${formatMoney(finalPrice, currency: _ride.currency)} par Mobile Money, '
+                    'sans commission, après confirmation du passager.'
+                : offered
+                    ? 'Course offerte par Moovi : le prix est crédité sur votre wallet '
+                        '(commission Moovi de ${formatRate(_rate)} déduite).'
+                    : 'Paiement en espèces confirmé. Commission Moovi de ${formatRate(_rate)} prélevée sur votre wallet.',
         error: blocked,
       );
     } on ApiException catch (e) {
@@ -391,17 +399,23 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
           ),
           const SizedBox(height: 14),
           Text(
-              _offeredByMoovi
-                  ? 'Course offerte par Moovi'
-                  : 'Encaissement en espèces',
+              _sponsored && _offeredByMoovi
+                  ? 'Course sponsorisée par Moovi'
+                  : _offeredByMoovi
+                      ? 'Course offerte par Moovi'
+                      : 'Encaissement en espèces',
               style:
                   const TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
           const SizedBox(height: 6),
           Text(
-            _offeredByMoovi
-                ? 'Rien à encaisser : Moovi vous verse le prix de la course '
-                    'sur votre portefeuille. Confirmez la fin de la course.'
-                : 'Le passager vous remet le montant de la course en espèces.',
+            _sponsored && _offeredByMoovi
+                ? 'Rien à encaisser : Moovi vous versera tout le prix par Mobile '
+                    'Money, sans commission, après confirmation du passager et '
+                    'validation. Confirmez la fin de la course.'
+                : _offeredByMoovi
+                    ? 'Rien à encaisser : Moovi vous verse le prix de la course '
+                        'sur votre portefeuille. Confirmez la fin de la course.'
+                    : 'Le passager vous remet le montant de la course en espèces.',
             textAlign: TextAlign.center,
             style: MooviText.muted,
           ),
@@ -415,10 +429,20 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
             ),
             child:
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const MonoLabel('MONTANT À PERCEVOIR',
-                  size: 10.5, weight: FontWeight.w700, color: MooviColors2.ink),
+              MonoLabel(
+                  _sponsored && _offeredByMoovi
+                      ? 'VERSÉ PAR MOOVI'
+                      : 'MONTANT À PERCEVOIR',
+                  size: 10.5,
+                  weight: FontWeight.w700,
+                  color: MooviColors2.ink),
               const SizedBox(height: 4),
-              Text(formatMoney(amountToCollect, currency: currency),
+              Text(
+                  formatMoney(
+                      _sponsored && _offeredByMoovi
+                          ? finalPrice
+                          : amountToCollect,
+                      currency: currency),
                   style: const TextStyle(
                       fontSize: 28,
                       fontWeight: FontWeight.w700,
@@ -432,8 +456,10 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: MonoLabel(
-                  'Commission Moovi : ${formatMoney(_commission, currency: currency)} '
-                  '(${formatRate(_rate)})',
+                  _sponsored
+                      ? 'Sans commission Moovi'
+                      : 'Commission Moovi : ${formatMoney(_commission, currency: currency)} '
+                          '(${formatRate(_rate)})',
                   size: 10,
                   weight: FontWeight.w700,
                   color: MooviColors2.brown,
@@ -477,7 +503,12 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
         ActiveRideStep.completed => _isPaid
             ? ('Retour aux courses', Icons.arrow_back_rounded)
             : _offeredByMoovi
-                ? ('Course offerte : confirmer', Icons.card_giftcard_rounded)
+                ? (
+                    _sponsored
+                        ? 'Course sponsorisée : confirmer'
+                        : 'Course offerte : confirmer',
+                    Icons.card_giftcard_rounded
+                  )
                 : (
                     'Encaisser ${formatMoney(amountToCollect, currency: _ride.currency)}',
                     Icons.payments_outlined

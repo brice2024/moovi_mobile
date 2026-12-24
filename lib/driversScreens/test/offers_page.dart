@@ -735,6 +735,10 @@ class OfferCard extends StatelessWidget {
                 ),
               ]),
             ]),
+            if (offer.sponsored) ...[
+              const SizedBox(height: 8),
+              const SponsoredBadge(compact: true),
+            ],
             if (offer.scheduledAt != null) ...[
               const SizedBox(height: 8),
               ScheduledBadge(offer.scheduledAt!, compact: true),

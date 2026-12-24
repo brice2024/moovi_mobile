@@ -377,6 +377,33 @@ class ScheduledBadge extends StatelessWidget {
       );
 }
 
+/// Badge vert « COURSE SPONSORISÉE PAR MOOVI » (Moovi Free Ride : le
+/// passager ne paie rien, Moovi verse tout le prix au chauffeur).
+class SponsoredBadge extends StatelessWidget {
+  const SponsoredBadge({super.key, this.compact = false});
+
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: EdgeInsets.symmetric(horizontal: compact ? 9 : 12, vertical: compact ? 4 : 6),
+        decoration: BoxDecoration(
+          color: MooviColors2.success,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.card_giftcard_rounded, size: compact ? 12 : 14, color: Colors.white),
+          const SizedBox(width: 5),
+          MonoLabel(
+            'COURSE SPONSORISÉE PAR MOOVI',
+            size: compact ? 9 : 10,
+            weight: FontWeight.w700,
+            color: Colors.white,
+          ),
+        ]),
+      );
+}
+
 /// Pastille grise « ID: 4892A ».
 class IdTag extends StatelessWidget {
   const IdTag(this.id, {super.key});

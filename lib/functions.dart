@@ -273,6 +273,62 @@ Future<String?> addRide(
   return (data['id'] ?? data['rideId'])?.toString();
 }
 
+/// Code promo vérifié avant la commande (`POST /api/rides/promo-code/check`).
+class PromoCodeInfo {
+  const PromoCodeInfo({
+    required this.code,
+    required this.sponsored,
+    this.discountAmount,
+    this.maxAmount,
+    this.currency,
+  });
+
+  final String code;
+
+  /// Moovi Free Ride : course entièrement payée par Moovi (prix demandé au
+  /// plus [maxAmount]).
+  final bool sponsored;
+
+  /// Réduction fixe (code non sponsorisé).
+  final int? discountAmount;
+  final int? maxAmount;
+  final String? currency;
+
+  factory PromoCodeInfo.fromApi(Map<String, dynamic> data) => PromoCodeInfo(
+        code: data['code']?.toString() ?? '',
+        sponsored: data['sponsored'] == true,
+        discountAmount: asNum(data['discountAmount'])?.round(),
+        maxAmount: asNum(data['maxAmount'])?.round(),
+        currency: data['currency']?.toString(),
+      );
+}
+
+/// Vérifie [code] sans le réserver. Lève [ApiException] (ex.
+/// `INVALID_PROMO_CODE`, `PROMO_ALREADY_USED`, `PROMO_LIMIT_REACHED`).
+Future<PromoCodeInfo> checkPromoCode(String code, {String? currency}) async {
+  final entered = code.trim().toUpperCase();
+  final data = await ApiClient.instance
+      .request('POST', '/api/rides/promo-code/check', body: {
+    'promoCode': entered,
+    if (currency != null && currency.isNotEmpty) 'currency': currency,
+  });
+  // Code absent de la réponse : on garde celui saisi (jamais de commande
+  // envoyée sans le code alors que l'écran l'affiche appliqué).
+  final returned = data['code']?.toString().trim() ?? '';
+  return PromoCodeInfo.fromApi(
+      {...data, 'code': returned.isEmpty ? entered : returned});
+}
+
+/// Course sponsorisée par Moovi : le passager confirme avoir fait la course
+/// (`POST /api/rides/<id>/sponsored/confirm`), condition du versement au
+/// chauffeur. Renvoie la course à jour.
+Future<Map<String, dynamic>?> confirmSponsoredRide(String rideId) async {
+  final data = await ApiClient.instance
+      .request('POST', '/api/rides/$rideId/sponsored/confirm');
+  final ride = data['ride'];
+  return ride is Map ? Map<String, dynamic>.from(ride) : null;
+}
+
 /// Chauffeurs disponibles autour d'un point (`GET /api/drivers/nearby`).
 Future<List<Map<String, dynamic>>> findNearbyDrivers(
     double latitude, double longitude,

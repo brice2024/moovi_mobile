@@ -404,6 +404,18 @@ class _RideDetailsPageState extends State<RideDetailsPage> {
           const SizedBox(height: 6),
           MooviEstimateChip(offer.mooviPrice,
               currency: offer.currency, prefix: 'Estimation : '),
+          if (offer.sponsored) ...[
+            const SizedBox(height: 10),
+            const SponsoredBadge(),
+            const SizedBox(height: 6),
+            Text(
+              'Le passager ne paie rien : Moovi vous verse tout le prix '
+              'convenu par Mobile Money, sans commission'
+              '${offer.driverMaxPrice != null ? ' (offre jusqu\'à ${offer.money(offer.driverMaxPrice!)})' : ''}.',
+              textAlign: TextAlign.center,
+              style: MooviText.muted.copyWith(fontSize: 12),
+            ),
+          ],
           const SizedBox(height: 14),
           IntrinsicHeight(
             child: Row(children: [

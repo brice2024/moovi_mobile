@@ -195,12 +195,98 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
   /// Minimum imposé par l'API après un refus `PRICE_TOO_LOW` (par catégorie).
   final Map<String, int> _minOverride = {};
 
+  /// Code promo vérifié par l'API (null : aucun) ; Moovi Free Ride si
+  /// [PromoCodeInfo.sponsored].
+  PromoCodeInfo? _promo;
+  bool _promoOpen = false;
+  bool _promoBusy = false;
+  String? _promoError;
+  final TextEditingController _promoController = TextEditingController();
+
   RidePriceRange? _rangeFor(RideOption option) => RidePriceRange.of(
         widget.priceEstimates[option.id],
         minOverride: _minOverride[option.id],
       );
 
   RidePriceRange? get _range => _rangeFor(_selected);
+
+  /// Prix maximum d'une course sponsorisée (null : pas de plafond).
+  int? get _promoCap => _promo?.sponsored == true ? _promo!.maxAmount : null;
+
+  /// Prix maximum du sélecteur : plafond de l'API, ou du code sponsorisé.
+  int? get _maxPrice {
+    final range = _range;
+    if (range == null) return null;
+    final cap = _promoCap;
+    return cap == null
+        ? range.max
+        : math.max(range.min, math.min(range.max, cap));
+  }
+
+  /// Trajet trop cher pour le code sponsorisé (minimum au-dessus du plafond).
+  bool get _overCap {
+    final cap = _promoCap;
+    final range = _range;
+    return cap != null && range != null && range.min > cap;
+  }
+
+  /// Le prix a été baissé par le plafond du code sponsorisé (rétabli au
+  /// prix conseillé si le code est retiré).
+  bool _clampedByCap = false;
+
+  /// Prix ramené sous le plafond du code sponsorisé.
+  void _clampToCap() {
+    final max = _maxPrice;
+    final price = _price;
+    final range = _range;
+    if (max == null || price == null || range == null || price <= max) return;
+    _price = max;
+    _touched = _price != range.suggested;
+    _clampedByCap = true;
+  }
+
+  Future<void> _applyPromo() async {
+    final code = _promoController.text.trim();
+    if (code.isEmpty || _promoBusy) return;
+    setState(() {
+      _promoBusy = true;
+      _promoError = null;
+    });
+    try {
+      final info =
+          await checkPromoCode(code, currency: _currencyFor(_selected));
+      if (!mounted) return;
+      setState(() {
+        _promo = info;
+        _promoBusy = false;
+        _clampToCap();
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _promoBusy = false;
+        _promoError = errorMessage(e);
+      });
+    }
+  }
+
+  void _removePromo() => setState(() {
+        _promo = null;
+        _promoError = null;
+        _promoController.clear();
+        if (_clampedByCap) {
+          // Prix baissé seulement à cause du code : retour au prix conseillé.
+          _price = _range?.suggested ?? _price;
+          _touched = false;
+        }
+        _clampedByCap = false;
+      });
+
+  @override
+  void dispose() {
+    _promoController.dispose();
+    super.dispose();
+  }
 
   /// Catégories affichées (Confort seulement si l'API la propose).
   List<RideOption> get _options => visibleRideOptions(widget.priceEstimates);
@@ -246,6 +332,8 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
       } else {
         _price = range.clamp(_price!);
       }
+      _clampedByCap = false;
+      _clampToCap();
     }
   }
 
@@ -254,6 +342,8 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
       _selected = option;
       _price = _rangeFor(option)?.suggested;
       _touched = false;
+      _clampedByCap = false;
+      _clampToCap();
     });
   }
 
@@ -263,12 +353,20 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
     setState(() {
       _price = change(price);
       _touched = _price != _range?.suggested;
+      _clampedByCap = false;
     });
   }
 
   Future<void> _submit() async {
     final price = _price;
     if (_submitting || price == null) return;
+    final cap = _promoCap;
+    if (cap != null && price > cap) {
+      widget.onMessage('Ce code offre une course jusqu\'à '
+          '${formatMoney(cap, currency: _currencyFor(_selected))} : '
+          'retirez le code pour commander ce trajet.');
+      return;
+    }
     final at = widget.scheduledAt;
     if (at != null && at.isBefore(DateTime.now().add(kScheduleMinDelay))) {
       widget.onScheduleExpired?.call();
@@ -292,6 +390,7 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
         distanceMeters: widget.distanceMeters,
         durationSeconds: widget.durationSeconds,
         polyline: widget.polyline,
+        promoCode: _promo?.code,
         scheduledAt: at,
       );
       if (!mounted) return;
@@ -309,6 +408,18 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
         // Une course est déjà en cours : on la reprend.
         widget.onMessage(e.message);
         widget.onConfirm(_selected, price, active);
+        return;
+      }
+      if (e.code == 'INVALID_PROMO_CODE' ||
+          (e.code?.startsWith('PROMO_') ?? false)) {
+        // Code devenu invalide (épuisé, déjà utilisé…) : on le signale sur
+        // le champ ; le passager peut commander sans code.
+        setState(() {
+          _promoError = e.message;
+          if (e.code != 'PROMO_OVER_CAP') _promo = null;
+          _promoOpen = true;
+        });
+        widget.onMessage(e.message);
         return;
       }
       if (e.code == 'INVALID_SCHEDULE') {
@@ -388,9 +499,10 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
                 price: _price!,
                 currency: currency,
                 canDecrease: _price! > range.min,
-                canIncrease: _price! < range.max,
+                canIncrease: _price! < (_maxPrice ?? range.max),
                 onDecrease: () => _step(range.decrement),
-                onIncrease: () => _step(range.increment),
+                onIncrease: () => _step((p) =>
+                    math.min(range.increment(p), _maxPrice ?? range.max)),
               )
             else
               _PricePending(
@@ -410,7 +522,9 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
                   ),
                 ),
               )
-            else if (range != null && _touched)
+            else if (range != null &&
+                _touched &&
+                range.suggested <= (_maxPrice ?? range.max))
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Center(
@@ -438,6 +552,19 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
                   ),
                 ),
               ),
+            const SizedBox(height: 10),
+            _PromoSection(
+              promo: _promo,
+              open: _promoOpen,
+              busy: _promoBusy,
+              error: _promoError,
+              overCap: _overCap,
+              currency: currency,
+              controller: _promoController,
+              onOpen: () => setState(() => _promoOpen = true),
+              onApply: _applyPromo,
+              onRemove: _removePromo,
+            ),
             if (at != null)
               Padding(
                 padding: const EdgeInsets.only(top: 12),
@@ -697,6 +824,196 @@ class _StepButton extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Code promo : lien « J'ai un code promo », champ de saisie, puis avantage
+/// appliqué (course sponsorisée par Moovi ou réduction) avec « Retirer ».
+class _PromoSection extends StatelessWidget {
+  const _PromoSection({
+    required this.promo,
+    required this.open,
+    required this.busy,
+    required this.error,
+    required this.overCap,
+    required this.currency,
+    required this.controller,
+    required this.onOpen,
+    required this.onApply,
+    required this.onRemove,
+  });
+
+  final PromoCodeInfo? promo;
+  final bool open;
+  final bool busy;
+  final String? error;
+
+  /// Trajet trop cher pour le code sponsorisé.
+  final bool overCap;
+  final String? currency;
+  final TextEditingController controller;
+  final VoidCallback onOpen;
+  final VoidCallback onApply;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final applied = promo;
+    if (applied != null) {
+      final cap = applied.maxAmount;
+      final title = applied.sponsored
+          ? 'Course sponsorisée par Moovi'
+          : 'Code ${applied.code} appliqué';
+      final subtitle = applied.sponsored
+          ? overCap
+              ? 'Ce trajet dépasse le plafond du code '
+                  '(${formatMoney(cap ?? 0, currency: currency)}).'
+              : 'Vous ne payez rien'
+                  '${cap != null ? ' (course jusqu\'à ${formatMoney(cap, currency: currency)})' : ''}.'
+          : '- ${formatMoney(applied.discountAmount ?? 0, currency: currency)} '
+              'sur votre course.';
+      // Refus de l'API à la commande (ex. PROMO_OVER_CAP) : affiché ici.
+      final warning = error != null || overCap;
+      return Container(
+        padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+        decoration: BoxDecoration(
+          color: warning
+              ? MooviColors2.peach
+              : MooviColors2.success.withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: warning
+                ? MooviColors2.peachStrong
+                : MooviColors2.success.withValues(alpha: 0.35),
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              applied.sponsored
+                  ? Icons.card_giftcard_rounded
+                  : Icons.local_offer_rounded,
+              color: warning ? MooviColors2.action : MooviColors2.success,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: MooviColors2.brown,
+                    ),
+                  ),
+                  Text(
+                    error ?? subtitle,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight:
+                          error != null ? FontWeight.w600 : FontWeight.w400,
+                      color: error != null
+                          ? MooviColors2.action
+                          : MooviColors2.brown,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            TextButton(
+              onPressed: onRemove,
+              child: const Text(
+                'Retirer',
+                style: TextStyle(
+                  color: MooviColors2.action,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    if (!open) {
+      return Center(
+        child: TextButton.icon(
+          onPressed: onOpen,
+          icon: const Icon(Icons.local_offer_outlined,
+              size: 18, color: MooviColors2.action),
+          label: const Text(
+            'J\'ai un code promo',
+            style: TextStyle(
+              color: MooviColors2.action,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                key: const ValueKey('promo-code-field'),
+                controller: controller,
+                textCapitalization: TextCapitalization.characters,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => onApply(),
+                decoration: InputDecoration(
+                  hintText: 'Code promo',
+                  isDense: true,
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            SizedBox(
+              height: 44,
+              child: ElevatedButton(
+                onPressed: busy ? null : onApply,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: MooviColors2.navy,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  elevation: 0,
+                ),
+                child: busy
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Text('Appliquer'),
+              ),
+            ),
+          ],
+        ),
+        if (error != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              error!,
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: MooviColors2.action,
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

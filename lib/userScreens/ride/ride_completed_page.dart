@@ -115,6 +115,10 @@ class _RideCompletedPageState extends State<RideCompletedPage> {
   bool _ratingSent = false;
   bool _ratingBusy = false;
 
+  /// Course sponsorisée : confirmation du passager en cours / faite ici.
+  bool _confirming = false;
+  bool _confirmedNow = false;
+
   @override
   void initState() {
     super.initState();
@@ -173,6 +177,31 @@ class _RideCompletedPageState extends State<RideCompletedPage> {
   /// parrainage, réduction) : le chauffeur confirme seulement la fin.
   bool get _offered => !_isPaid && _amount <= 0;
 
+  /// Moovi Free Ride (code sponsorisé) : le passager confirme la course,
+  /// condition du versement au chauffeur par Moovi.
+  bool get _sponsored => _ride['sponsored'] == true;
+  bool get _sponsoredConfirmed =>
+      _confirmedNow || _ride['sponsoredConfirmed'] == true;
+
+  Future<void> _confirmSponsored() async {
+    if (_confirming || _sponsoredConfirmed) return;
+    setState(() => _confirming = true);
+    try {
+      final ride = await confirmSponsoredRide(widget.rideId);
+      if (!mounted) return;
+      setState(() {
+        _confirmedNow = true;
+        if (ride != null) _apply(ride);
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(errorMessage(e))));
+    } finally {
+      if (mounted) setState(() => _confirming = false);
+    }
+  }
+
   /// Pays de la course (champ `country`, ISO alpha-3).
   String? get _countryCode => _ride['country']?.toString();
 
@@ -212,21 +241,26 @@ class _RideCompletedPageState extends State<RideCompletedPage> {
   }
 
   Future<void> _goHome() async {
-    if (!_isPaid) {
+    if (_sponsored ? !_sponsoredConfirmed : !_isPaid) {
       final leave = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
           backgroundColor: Colors.white,
-          title: const Text('Paiement non confirmé', style: MooviText.heading),
+          title: Text(
+              _sponsored ? 'Course non confirmée' : 'Paiement non confirmé',
+              style: MooviText.heading),
           content: Text(
-            _offered
-                ? 'Le chauffeur n\'a pas encore confirmé la fin de la course. '
-                    'Revenir quand même à l\'accueil ?'
-                : _choice == _PayChoice.cash
-                    ? 'Le chauffeur n\'a pas encore confirmé la réception des espèces. '
+            _sponsored
+                ? 'Sans votre confirmation, Moovi ne peut pas payer votre '
+                    'chauffeur. Revenir quand même à l\'accueil ?'
+                : _offered
+                    ? 'Le chauffeur n\'a pas encore confirmé la fin de la course. '
                         'Revenir quand même à l\'accueil ?'
-                    : 'Le paiement Mobile Money n\'est pas encore confirmé. '
-                        'Revenir quand même à l\'accueil ?',
+                    : _choice == _PayChoice.cash
+                        ? 'Le chauffeur n\'a pas encore confirmé la réception des espèces. '
+                            'Revenir quand même à l\'accueil ?'
+                        : 'Le paiement Mobile Money n\'est pas encore confirmé. '
+                            'Revenir quand même à l\'accueil ?',
             style: MooviText.body,
           ),
           actions: [
@@ -345,59 +379,67 @@ class _RideCompletedPageState extends State<RideCompletedPage> {
                             paid: _isPaid,
                           ),
                           const SizedBox(height: 18),
-                          _PaymentMethodCard(
-                            icon: Icons.payments_outlined,
-                            iconBackground: MooviColors2.yellowChip,
-                            title: 'Paiement en cash',
-                            subtitle: _isPaid && _choice == _PayChoice.cash
-                                ? 'Encaissé par le chauffeur'
-                                : 'Réglez directement le chauffeur',
-                            selected: _choice == _PayChoice.cash,
-                            onTap: _isPaid || !mobileMoney
-                                ? null
-                                : () =>
-                                    setState(() => _choice = _PayChoice.cash),
-                          ),
-                          if (showMobileMoney) ...[
-                            const SizedBox(height: 12),
+                          if (_sponsored)
+                            _SponsoredCard(
+                              confirmed: _sponsoredConfirmed,
+                              busy: _confirming,
+                              onConfirm: _confirmSponsored,
+                            )
+                          else ...[
                             _PaymentMethodCard(
-                              icon: Icons.phone_iphone_rounded,
-                              iconBackground: MooviColors2.peachStrong,
-                              title: 'Mobile Money',
-                              subtitle: _isPaid
-                                  ? 'Réglé depuis votre téléphone'
-                                  : 'Payez depuis votre téléphone',
-                              selected: _choice == _PayChoice.mobileMoney,
-                              onTap: _isPaid ? null : _payWithMobileMoney,
+                              icon: Icons.payments_outlined,
+                              iconBackground: MooviColors2.yellowChip,
+                              title: 'Paiement en cash',
+                              subtitle: _isPaid && _choice == _PayChoice.cash
+                                  ? 'Encaissé par le chauffeur'
+                                  : 'Réglez directement le chauffeur',
+                              selected: _choice == _PayChoice.cash,
+                              onTap: _isPaid || !mobileMoney
+                                  ? null
+                                  : () =>
+                                      setState(() => _choice = _PayChoice.cash),
                             ),
-                          ],
-                          const SizedBox(height: 18),
-                          if (_isPaid)
-                            const _PaidBanner()
-                          else
-                            _WaitingBanner(
-                              text: _offered
-                                  ? 'Course offerte par Moovi : rien à payer. '
-                                      'Le chauffeur confirme la fin de la course.'
-                                  : _choice == _PayChoice.cash
-                                      ? 'Remettez ${formatMoney(_amount, currency: _currency)} '
-                                          'au chauffeur : il confirme la réception.'
-                                      : 'Validez le paiement sur votre téléphone, ou '
-                                          'touchez « Mobile Money » pour réessayer.',
-                            ),
-                          const SizedBox(height: 6),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: Text(
-                              'Commission plateforme : '
-                              '${(kMooviCommissionRate * 100).round()} %',
-                              style: const TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w600,
-                                color: MooviColors2.ink,
+                            if (showMobileMoney) ...[
+                              const SizedBox(height: 12),
+                              _PaymentMethodCard(
+                                icon: Icons.phone_iphone_rounded,
+                                iconBackground: MooviColors2.peachStrong,
+                                title: 'Mobile Money',
+                                subtitle: _isPaid
+                                    ? 'Réglé depuis votre téléphone'
+                                    : 'Payez depuis votre téléphone',
+                                selected: _choice == _PayChoice.mobileMoney,
+                                onTap: _isPaid ? null : _payWithMobileMoney,
+                              ),
+                            ],
+                            const SizedBox(height: 18),
+                            if (_isPaid)
+                              const _PaidBanner()
+                            else
+                              _WaitingBanner(
+                                text: _offered
+                                    ? 'Course offerte par Moovi : rien à payer. '
+                                        'Le chauffeur confirme la fin de la course.'
+                                    : _choice == _PayChoice.cash
+                                        ? 'Remettez ${formatMoney(_amount, currency: _currency)} '
+                                            'au chauffeur : il confirme la réception.'
+                                        : 'Validez le paiement sur votre téléphone, ou '
+                                            'touchez « Mobile Money » pour réessayer.',
+                              ),
+                            const SizedBox(height: 6),
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: Text(
+                                'Commission plateforme : '
+                                '${(kMooviCommissionRate * 100).round()} %',
+                                style: const TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: MooviColors2.ink,
+                                ),
                               ),
                             ),
-                          ),
+                          ],
                           // Course terminée : on invite à noter le chauffeur
                           // (l'API accepte la note dès `completed`).
                           const SizedBox(height: 14),
@@ -713,6 +755,107 @@ class _PaymentMethodCard extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Course sponsorisée par Moovi : rien à payer ; le passager confirme la
+/// course (condition du versement au chauffeur).
+class _SponsoredCard extends StatelessWidget {
+  const _SponsoredCard({
+    required this.confirmed,
+    required this.busy,
+    required this.onConfirm,
+  });
+
+  final bool confirmed;
+  final bool busy;
+  final VoidCallback onConfirm;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      decoration: BoxDecoration(
+        color: MooviColors2.peach,
+        borderRadius: BorderRadius.circular(MooviShape.radius),
+        border: Border.all(color: MooviColors2.peachStrong),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: MooviColors2.success.withValues(alpha: 0.15),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                    confirmed
+                        ? Icons.verified_rounded
+                        : Icons.card_giftcard_rounded,
+                    color: MooviColors2.success,
+                    size: 22),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Course sponsorisée par Moovi',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: MooviColors2.brown,
+                      ),
+                    ),
+                    Text(
+                      confirmed
+                          ? 'Merci, course confirmée. Vous n\'avez rien à payer.'
+                          : 'Vous n\'avez rien à payer. Confirmez que la course a '
+                              'bien eu lieu : Moovi pourra payer votre chauffeur.',
+                      style: const TextStyle(
+                          fontSize: 12, color: MooviColors2.brown),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (!confirmed) ...[
+            const SizedBox(height: 12),
+            SizedBox(
+              height: 44,
+              child: ElevatedButton(
+                key: const ValueKey('confirm-sponsored-ride'),
+                onPressed: busy ? null : onConfirm,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: MooviColors2.action,
+                  foregroundColor: Colors.white,
+                  shape: const StadiumBorder(),
+                  elevation: 0,
+                ),
+                child: busy
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Text(
+                        'Confirmer la course',
+                        style: TextStyle(
+                            fontSize: 15, fontWeight: FontWeight.w600),
+                      ),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }

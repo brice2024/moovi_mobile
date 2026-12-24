@@ -60,6 +60,10 @@ class RideOffer {
   /// Prise en charge planifiée (heure locale), null pour une course immédiate.
   final DateTime? scheduledAt;
 
+  /// Moovi Free Ride : course payée par Moovi (« Course sponsorisée par
+  /// Moovi »), sans commission ; le passager ne paie rien.
+  final bool sponsored;
+
   const RideOffer({
     required this.id,
     required this.type,
@@ -87,6 +91,7 @@ class RideOffer {
     this.departureLocation,
     this.destinationLocation,
     this.scheduledAt,
+    this.sponsored = false,
   });
 
   bool get isMoto => type == RideType.moto;
@@ -114,7 +119,9 @@ class RideOffer {
   /// [maxOfferRatio] × l'estimation (null si aucune estimation).
   int? get maxOfferPrice =>
       driverMaxPrice ??
-      (estimatedPrice == null ? null : (estimatedPrice! * maxOfferRatio).floor());
+      (estimatedPrice == null
+          ? null
+          : (estimatedPrice! * maxOfferRatio).floor());
 
   /// Libellé du prix : PRIX FIXE, PRIX CLIENT (prix du passager différent de
   /// l'estimation) ou ESTIMATION (le passager a gardé l'estimation Moovi).
@@ -167,6 +174,7 @@ class RideOffer {
         departureLocation: departureLocation ?? other.departureLocation,
         destinationLocation: destinationLocation ?? other.destinationLocation,
         scheduledAt: scheduledAt ?? other.scheduledAt,
+        sponsored: sponsored || other.sponsored,
       );
 
   factory RideOffer.fromApi(Map<String, dynamic> data) {
@@ -232,6 +240,7 @@ class RideOffer {
       departureLocation: point(data['departure']),
       destinationLocation: point(data['destination']),
       scheduledAt: rideScheduledAt(data),
+      sponsored: data['sponsored'] == true,
     );
   }
 }
