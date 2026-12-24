@@ -57,6 +57,7 @@ flutter:
     - assets/data/moovi_chauffeurs_gabon_50.json
     - assets/data/moovi_chauffeurs_rabat_sale_30.json
     - assets/icon/car4.png
+    - shorebird.yaml
 
 
 
