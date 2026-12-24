@@ -1350,6 +1350,14 @@ class _MapPageState extends State<MapPage> {
       return const SizedBox.shrink();
     }
     final media = MediaQuery.of(context);
+    // Clavier ouvert (code promo) : le panneau remonte au-dessus du clavier
+    // et tient dans la place restante (bouton retour compris), son contenu
+    // défile.
+    final keyboard = media.viewInsets.bottom;
+    final maxPanel = math.min(
+      media.size.height * 0.64,
+      math.max(160.0, media.size.height - keyboard - media.padding.top - 140),
+    );
 
     Widget? panel;
     VoidCallback? onBack;
@@ -1358,7 +1366,7 @@ class _MapPageState extends State<MapPage> {
         _shownDestination != null) {
       onBack = _onSystemBack;
       panel = ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: media.size.height * 0.64),
+        constraints: BoxConstraints(maxHeight: maxPanel),
         child: RideSelectionSheet(
           departureLat: _shownOrigin!.latitude,
           departureLng: _shownOrigin!.longitude,
@@ -1406,7 +1414,7 @@ class _MapPageState extends State<MapPage> {
     return Positioned(
       left: 0,
       right: 0,
-      bottom: 0,
+      bottom: keyboard,
       child: MeasureSize(
         onChange: _onSheetSize,
         child: Column(

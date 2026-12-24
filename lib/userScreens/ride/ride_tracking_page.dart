@@ -665,20 +665,40 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
     await _cancel();
   }
 
-  /// Retour après la fin de course : payer d'abord, ou revenir à l'accueil.
+  /// Moovi Free Ride : course sponsorisée que le passager n'a pas encore
+  /// confirmée (condition du versement au chauffeur par Moovi), même si le
+  /// chauffeur l'a déjà clôturée (`isPaid`).
+  bool get _sponsoredUnconfirmed =>
+      _ride['sponsored'] == true && _ride['sponsoredConfirmed'] != true;
+
+  /// Retour après la fin de course : payer (ou confirmer la course
+  /// sponsorisée) d'abord, ou revenir à l'accueil.
   Future<void> _onBackCompleted() async {
-    if (_ride['isPaid'] == true) {
+    final sponsored = _sponsoredUnconfirmed;
+    if (!sponsored && _ride['isPaid'] == true) {
       _leave(RideTrackingResult.finished);
       return;
     }
+    // Course offerte (rien à payer) : seul le chauffeur doit confirmer.
+    final offered = !sponsored && (asNum(_ride['amountDue']) ?? _price) <= 0;
     final choice = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: Colors.white,
-        title: const Text('Paiement non confirmé', style: MooviText.heading),
-        content: const Text(
-          'Réglez votre chauffeur depuis « Paiement ». '
-          'Revenir quand même à l\'accueil ?',
+        title: Text(
+            sponsored ? 'Course non confirmée' : 'Paiement non confirmé',
+            style: MooviText.heading),
+        content: Text(
+          sponsored
+              ? 'Confirmez votre course : sans votre confirmation, Moovi ne '
+                  'peut pas payer votre chauffeur. Revenir quand même à '
+                  'l\'accueil ?'
+              : offered
+                  ? 'Course offerte par Moovi : rien à payer. Le chauffeur '
+                      'n\'a pas encore confirmé la fin de la course. Revenir '
+                      'quand même à l\'accueil ?'
+                  : 'Réglez votre chauffeur depuis « Paiement ». '
+                      'Revenir quand même à l\'accueil ?',
           style: MooviText.body,
         ),
         actions: [
@@ -688,9 +708,15 @@ class _RideTrackingPageState extends State<RideTrackingPage> {
                 style: TextStyle(color: MooviColors2.textGrey)),
           ),
           TextButton(
+            key: const ValueKey('completed-back-open'),
             onPressed: () => Navigator.pop(ctx, 'pay'),
-            child: const Text('Paiement',
-                style: TextStyle(
+            child: Text(
+                sponsored
+                    ? 'Confirmer'
+                    : offered
+                        ? 'Détails'
+                        : 'Paiement',
+                style: const TextStyle(
                     color: MooviColors2.action, fontWeight: FontWeight.w700)),
           ),
         ],

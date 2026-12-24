@@ -42,6 +42,7 @@ class WalletInfo {
         currency = _str(d['currency']),
         serviceActiveRaw =
             d['serviceActive'] is bool ? d['serviceActive'] as bool : null,
+        freePeriod = FreePeriod(d['freePeriod']),
         transactions = (d['transactions'] as List? ?? const [])
             .whereType<Map>()
             .map((e) => WalletTx(Map<String, dynamic>.from(e)))
@@ -86,6 +87,9 @@ class WalletInfo {
   final String? countryCode;
   final String? currency;
   final bool? serviceActiveRaw;
+
+  /// Période gratuite (« mois gratuit ») annoncée par l'API.
+  final FreePeriod freePeriod;
   final List<WalletTx> transactions;
   final int pages;
 
@@ -115,12 +119,20 @@ class WalletInfo {
     return (s == null || s.isEmpty) ? null : s;
   }
 
-  /// Bloqué : plus de nouvelles courses (solde ≤ seuil de blocage).
-  bool get isBlocked => blocked || balance <= minBalance;
+  /// Bloqué : plus de nouvelles courses (solde ≤ seuil de blocage). Pendant
+  /// la période gratuite, le solde ne bloque pas : seul l'avis de l'API
+  /// (`isWalletBlocked`) compte.
+  bool get isBlocked =>
+      blocked || (!freePeriod.active && balance <= minBalance);
 
-  /// Solde faible : sous le seuil d'alerte de l'API, sans être bloqué.
+  /// Solde faible : strictement sous le seuil d'alerte (même règle que la
+  /// notification `wallet_low` de l'API), sans être bloqué, et jamais
+  /// pendant la période gratuite (aucune recharge nécessaire).
   bool get isLow =>
-      !isBlocked && lowBalanceAlert != null && balance <= lowBalanceAlert!;
+      !isBlocked &&
+      !freePeriod.active &&
+      lowBalanceAlert != null &&
+      balance < lowBalanceAlert!;
 
   /// Service actif (prêt pour les courses) : valeur de l'API, sinon
   /// portefeuille non bloqué.
@@ -155,8 +167,50 @@ class WalletInfo {
     return prefix == null ? tail : '$prefix-$tail';
   }
 
-  /// Taux de commission à afficher (taux de l'API).
+  /// Taux de commission à afficher (taux de l'API). Pendant la période
+  /// gratuite, c'est le taux appliqué à partir de [FreePeriod.endsOn].
   double get commissionRate => walletCommissionRate(raw, transactions);
+
+  /// Solde qui bloquera le chauffeur à la fin de la période gratuite.
+  bool get blockedAfterFreePeriod => freePeriod.active && balance <= minBalance;
+}
+
+/// Période gratuite des chauffeurs (`freePeriod` de `GET /api/wallet`) :
+/// aucune commission et aucun blocage pour solde vide jusqu'au
+/// [lastFreeDay] inclus (minuit, heure locale du pays).
+class FreePeriod {
+  FreePeriod(Object? json)
+      : active = json is Map && json['active'] == true,
+        endsOn = _day(json is Map ? json['endsOn'] : null),
+        lastFreeDay = _day(json is Map ? json['lastFreeDay'] : null),
+        daysLeft = (json is Map ? asNum(json['daysLeft'])?.toInt() : null) ?? 0,
+        noticeDays =
+            (json is Map ? asNum(json['noticeDays'])?.toInt() : null) ?? 6;
+
+  /// Période en cours.
+  final bool active;
+
+  /// Premier jour payant, null sans période gratuite.
+  final DateTime? endsOn;
+
+  /// Dernier jour gratuit.
+  final DateTime? lastFreeDay;
+
+  /// Jours gratuits restants, aujourd'hui compris (1 = dernier jour).
+  final int daysLeft;
+
+  /// Préavis de fin (jours) : la fin approche quand [daysLeft] ≤ ce nombre.
+  final int noticeDays;
+
+  /// Fin proche : les chauffeurs sont prévenus (push de l'API, bandeau).
+  bool get endingSoon => active && daysLeft <= noticeDays;
+
+  /// Date seule « 2027-02-01 », lue sans fuseau (jour du pays).
+  static DateTime? _day(Object? value) {
+    if (value is! String) return null;
+    final day = DateTime.tryParse(value);
+    return day == null ? null : DateTime(day.year, day.month, day.day);
+  }
 }
 
 /// Transaction du portefeuille chauffeur (`GET /api/wallet` → `transactions`).
@@ -326,14 +380,18 @@ List<WalletEntry> walletEntries(List<WalletTx> txs,
           ));
         }
         if (show(WalletFilter.commission)) {
+          // Course terminée pendant le mois gratuit : commission à 0, rien
+          // prélevé (la ligne garde la trace de la course payée en espèces).
+          final free = tx.amount == 0;
           out.add(WalletEntry(
             tx: tx,
             title: 'Commission Moovi',
-            detail:
-                'Taux ${formatRate(tx.effectiveRate)} • Course ${tx.rideRef}',
-            amount: tx.money(-tx.commission),
-            amountColor: MooviColors2.brown,
-            caption: 'Prélevé',
+            detail: free
+                ? 'Mois gratuit • Course ${tx.rideRef}'
+                : 'Taux ${formatRate(tx.effectiveRate)} • Course ${tx.rideRef}',
+            amount: tx.money(free ? 0 : -tx.commission),
+            amountColor: free ? MooviColors2.success : MooviColors2.brown,
+            caption: free ? 'Offerte' : 'Prélevé',
             incoming: false,
             icon: Icons.percent_rounded,
           ));
@@ -738,6 +796,112 @@ class WalletAlertBanner extends StatelessWidget {
             child: Text(rechargeLabel,
                 style: const TextStyle(fontWeight: FontWeight.w700)),
           ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// Bandeau « Mois gratuit » (période gratuite de l'API) : jours restants,
+/// dernier jour sans commission et taux appliqué ensuite. Quand la fin
+/// approche et que le solde bloquerait le chauffeur, invite à recharger.
+class FreePeriodBanner extends StatelessWidget {
+  const FreePeriodBanner({
+    super.key,
+    required this.wallet,
+    this.onRecharge,
+    this.onTap,
+    this.rechargeLabel = 'Recharger',
+  });
+
+  final WalletInfo wallet;
+  final VoidCallback? onRecharge;
+  final VoidCallback? onTap;
+  final String rechargeLabel;
+
+  /// « MOIS GRATUIT • PLUS QUE 12 JOURS », « MOIS GRATUIT • DERNIER JOUR ».
+  static String title(FreePeriod period) => period.daysLeft <= 1
+      ? 'MOIS GRATUIT • DERNIER JOUR'
+      : 'MOIS GRATUIT • PLUS QUE ${period.daysLeft} JOURS';
+
+  /// Ce qui est gratuit et jusqu'à quand, ce qui change ensuite et, si le
+  /// solde bloquerait le chauffeur à la fin, l'invitation à recharger.
+  static String message(WalletInfo w) {
+    final period = w.freePeriod;
+    final last = period.lastFreeDay;
+    final first = period.endsOn;
+    final text =
+        StringBuffer('Aucune commission et aucune recharge nécessaire');
+    text.write(
+        last == null ? '.' : " jusqu'au ${formatDayMonth(last)} inclus.");
+    if (first != null) {
+      text.write(' À partir du ${formatDayMonth(first)}, Moovi prend '
+          '${formatRate(w.commissionRate)} par course, payée depuis votre '
+          'wallet.');
+    }
+    if (period.endingSoon && w.blockedAfterFreePeriod) {
+      text.write(first == null
+          ? ' Rechargez votre wallet pour continuer à recevoir des courses.'
+          : ' Rechargez avant le ${formatDayMonth(first)} pour continuer à '
+              'recevoir des courses.');
+    }
+    return text.toString();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final w = wallet;
+    final period = w.freePeriod;
+    if (!period.active) return const SizedBox.shrink();
+    final recharge =
+        onRecharge != null && period.endingSoon && w.blockedAfterFreePeriod;
+
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: EdgeInsets.fromLTRB(14, 12, recharge ? 8 : 14, 12),
+        decoration: BoxDecoration(
+          color: MooviColors2.peach,
+          borderRadius: BorderRadius.circular(18),
+          border: period.endingSoon
+              ? Border.all(color: MooviColors2.orange, width: 1.2)
+              : null,
+        ),
+        child: Row(children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: const BoxDecoration(
+                color: Colors.white, shape: BoxShape.circle),
+            child: const Icon(Icons.card_giftcard_rounded,
+                size: 20, color: MooviColors2.orange),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              MonoLabel(title(period),
+                  size: 10,
+                  weight: FontWeight.w700,
+                  color: MooviColors2.orange),
+              const SizedBox(height: 2),
+              Text(
+                message(w),
+                style: const TextStyle(
+                    fontSize: 12.5, height: 1.3, color: MooviColors2.ink),
+              ),
+            ]),
+          ),
+          if (recharge)
+            TextButton(
+              onPressed: onRecharge,
+              style: TextButton.styleFrom(
+                foregroundColor: MooviColors2.orange,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+              child: Text(rechargeLabel,
+                  style: const TextStyle(fontWeight: FontWeight.w700)),
+            ),
         ]),
       ),
     );

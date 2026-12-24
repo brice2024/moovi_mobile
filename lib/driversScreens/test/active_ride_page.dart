@@ -27,6 +27,52 @@ enum ActiveRideStep {
   completed, // Course terminée
 }
 
+/// Mention de la commission Moovi sur la fiche d'encaissement : course
+/// sponsorisée, mois gratuit (rien prélevé) ou montant et taux prélevés.
+String rideCommissionNote({
+  required bool sponsored,
+  required bool commissionFree,
+  required String commission,
+  required double rate,
+}) {
+  if (sponsored) return 'Sans commission Moovi';
+  if (commissionFree) return 'Mois gratuit : sans commission Moovi';
+  return 'Commission Moovi : $commission (${formatRate(rate)})';
+}
+
+/// Message après la confirmation de l'encaissement, ou de la fin d'une
+/// course offerte ou sponsorisée par Moovi ([price] : prix formaté).
+String cashConfirmedMessage({
+  required bool blocked,
+  required bool offered,
+  required bool sponsored,
+  required bool commissionFree,
+  required String price,
+  required double rate,
+}) {
+  if (blocked) {
+    return 'Paiement confirmé. Solde insuffisant : rechargez votre wallet '
+        'pour reprendre les courses.';
+  }
+  if (offered && sponsored) {
+    return 'Course sponsorisée clôturée : Moovi vous versera $price par '
+        'Mobile Money, sans commission, après confirmation du passager et '
+        'validation par Moovi.';
+  }
+  if (offered) {
+    return commissionFree
+        ? 'Course offerte par Moovi : le prix est crédité sur votre wallet '
+            '(mois gratuit : sans commission).'
+        : 'Course offerte par Moovi : le prix est crédité sur votre wallet '
+            '(commission Moovi de ${formatRate(rate)} déduite).';
+  }
+  return commissionFree
+      ? 'Paiement en espèces confirmé. Mois gratuit : aucune commission '
+          'prélevée.'
+      : 'Paiement en espèces confirmé. Commission Moovi de '
+          '${formatRate(rate)} prélevée sur votre wallet.';
+}
+
 /// Course en cours côté chauffeur (maquette 105) : carte, temps / distance
 /// jusqu'au prochain point, feuille du passager et bouton d'étape
 /// « Je suis arrivé » → « Client récupéré » → « Terminer la course » →
@@ -64,6 +110,13 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
   double? _commissionRate;
   num? _platformCommission;
 
+  /// Course terminée sans commission grâce au mois gratuit (`commissionFree`)
+  /// ou avec commission prélevée ; null tant que l'API ne l'a pas dit.
+  bool? _rideCommissionFree;
+
+  /// Mois gratuit en cours d'après le wallet (`freePeriod.active`).
+  bool _freePeriodActive = false;
+
   /// Position du chauffeur (dernière connue) pour le temps / la distance.
   LatLng? _me;
 
@@ -83,6 +136,11 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
   double get _rate => _commissionRate ?? kMooviCommissionRate;
 
   num get _commission => _platformCommission ?? (finalPrice * _rate).round();
+
+  /// Rien n'est prélevé sur cette course (mois gratuit) : avis de l'API sur
+  /// la course terminée, sinon période gratuite en cours d'après le wallet.
+  bool get _commissionFree =>
+      !_sponsored && (_rideCommissionFree ?? _freePeriodActive);
 
   static ActiveRideStep _stepFor(String? status) {
     switch (status) {
@@ -129,15 +187,34 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
     } catch (_) {}
   }
 
-  /// Taux de commission de l'API (wallet) si la course ne le précise pas.
+  /// Taux de commission de l'API (wallet) si la course ne le précise pas,
+  /// et mois gratuit en cours (`freePeriod.active`).
   Future<void> _loadCommissionRate() async {
     try {
       final wallet = await DriverService.instance.getWallet(perPage: 1);
       final rate = asNum(wallet['commissionRate'])?.toDouble();
-      if (mounted && rate != null && rate > 0 && _commissionRate == null) {
-        setState(() => _commissionRate = rate);
-      }
+      final period = wallet['freePeriod'];
+      if (!mounted) return;
+      setState(() {
+        if (rate != null && rate > 0 && _commissionRate == null) {
+          _commissionRate = rate;
+        }
+        _freePeriodActive = period is Map && period['active'] == true;
+      });
     } catch (_) {}
+  }
+
+  /// Commission lue sur la course : taux et montant prélevés, ou course
+  /// terminée pendant le mois gratuit (`commissionFree`, rien prélevé).
+  void _readCommission(Map<String, dynamic> data) {
+    final rate = asNum(data['commissionRate'])?.toDouble();
+    if (rate != null && rate > 0) _commissionRate = rate;
+    final commission = asNum(data['platformCommission']);
+    if (commission != null && commission > 0) {
+      _platformCommission = commission;
+      _rideCommissionFree = false;
+    }
+    if (data['commissionFree'] == true) _rideCommissionFree = true;
   }
 
   /// Dernière position connue (le flux de position du service chauffeur la
@@ -195,12 +272,7 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
       setState(() {
         _ride = RideOffer.fromApi(data).copyClientFrom(_ride);
         _amountDue = asNum(data['amountDue'])?.toInt();
-        final rate = asNum(data['commissionRate'])?.toDouble();
-        if (rate != null && rate > 0) _commissionRate = rate;
-        final commission = asNum(data['platformCommission']);
-        if (commission != null && commission > 0) {
-          _platformCommission = commission;
-        }
+        _readCommission(data);
         if (data['isPaid'] == true) _isPaid = true;
         // Le téléphone du passager n'est transmis qu'au chauffeur attribué,
         // et plus du tout une fois la course terminée ou annulée.
@@ -279,12 +351,20 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      await DriverService.instance.updateRideStatus(
+      final ride = await DriverService.instance.updateRideStatus(
         rideId: widget.offer.id,
         newStatus: status,
       );
       if (!mounted) return;
-      setState(() => _currentStep = next);
+      setState(() {
+        _currentStep = next;
+        // Course terminée : montant dû, commission prélevée ou mois gratuit,
+        // connus avant d'afficher la fiche d'encaissement.
+        if (next == ActiveRideStep.completed) {
+          _amountDue = asNum(ride['amountDue'])?.toInt() ?? _amountDue;
+          _readCommission(ride);
+        }
+      });
       if (next == ActiveRideStep.completed) _promptPayment();
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -321,9 +401,41 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
         if (_isPaid) {
           Navigator.pop(context);
         } else {
-          _promptPayment();
+          await _promptPaymentWhenLoaded();
         }
     }
+  }
+
+  /// Fiche d'encaissement, après avoir relu la course si le suivi ne l'a pas
+  /// encore transmise (course reprise après une fermeture de l'application) :
+  /// sans le montant dû, une course offerte par Moovi serait présentée comme
+  /// à encaisser en espèces.
+  Future<void> _promptPaymentWhenLoaded() async {
+    if (_busy) return;
+    if (_amountDue == null || (!_sponsored && _rideCommissionFree == null)) {
+      setState(() => _busy = true);
+      try {
+        final data = await DriverService.instance.getRide(widget.offer.id);
+        if (!mounted) return;
+        setState(() {
+          _ride = RideOffer.fromApi(data).copyClientFrom(_ride);
+          _amountDue = asNum(data['amountDue'])?.toInt() ?? _amountDue;
+          _readCommission(data);
+          if (data['isPaid'] == true) _isPaid = true;
+        });
+      } catch (e) {
+        // Montant dû inconnu : pas de fiche (risque d'encaisser une course
+        // offerte). Sinon, la fiche reste juste avec les données du suivi.
+        if (mounted && _amountDue == null) {
+          showDriverSnack(context, errorMessage(e), error: true);
+          return;
+        }
+      } finally {
+        if (mounted) setState(() => _busy = false);
+      }
+    }
+    if (!mounted || _isPaid) return;
+    _promptPayment();
   }
 
   Future<void> _confirmCash() async {
@@ -335,21 +447,23 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
       final result =
           await DriverService.instance.confirmCashPayment(widget.offer.id);
       if (!mounted) return;
-      setState(() => _isPaid = true);
+      final ride = result['ride'];
+      setState(() {
+        _isPaid = true;
+        if (ride is Map) _readCommission(Map<String, dynamic>.from(ride));
+      });
       final wallet = result['wallet'];
       final blocked = wallet is Map && wallet['isWalletBlocked'] == true;
       showDriverSnack(
         context,
-        blocked
-            ? 'Paiement confirmé. Solde insuffisant : rechargez votre wallet pour reprendre les courses.'
-            : offered && _sponsored
-                ? 'Course sponsorisée clôturée : Moovi vous versera '
-                    '${formatMoney(finalPrice, currency: _ride.currency)} par Mobile Money, '
-                    'sans commission, après confirmation du passager.'
-                : offered
-                    ? 'Course offerte par Moovi : le prix est crédité sur votre wallet '
-                        '(commission Moovi de ${formatRate(_rate)} déduite).'
-                    : 'Paiement en espèces confirmé. Commission Moovi de ${formatRate(_rate)} prélevée sur votre wallet.',
+        cashConfirmedMessage(
+          blocked: blocked,
+          offered: offered,
+          sponsored: _sponsored,
+          commissionFree: _commissionFree,
+          price: formatMoney(finalPrice, currency: _ride.currency),
+          rate: _rate,
+        ),
         error: blocked,
       );
     } on ApiException catch (e) {
@@ -456,10 +570,12 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: MonoLabel(
-                  _sponsored
-                      ? 'Sans commission Moovi'
-                      : 'Commission Moovi : ${formatMoney(_commission, currency: currency)} '
-                          '(${formatRate(_rate)})',
+                  rideCommissionNote(
+                    sponsored: _sponsored,
+                    commissionFree: _commissionFree,
+                    commission: formatMoney(_commission, currency: currency),
+                    rate: _rate,
+                  ),
                   size: 10,
                   weight: FontWeight.w700,
                   color: MooviColors2.brown,
@@ -521,8 +637,19 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
         ActiveRideStep.inProgress => 'COURSE EN COURS',
         ActiveRideStep.completed => _isPaid
             ? 'COURSE TERMINÉE • RÉGLÉE'
-            : 'COURSE TERMINÉE • À ENCAISSER',
+            : _offeredByMoovi
+                ? 'COURSE TERMINÉE • À CONFIRMER'
+                : 'COURSE TERMINÉE • À ENCAISSER',
       };
+
+  /// Mention sous le prix : estimation pendant la course, puis versé par
+  /// Moovi (course sponsorisée), offert par Moovi, à encaisser ou réglé.
+  String get _priceLabel {
+    if (_currentStep != ActiveRideStep.completed) return 'ESTIMATION';
+    if (_sponsored) return 'VERSÉ PAR MOOVI';
+    if (_isPaid) return 'RÉGLÉ';
+    return _offeredByMoovi ? 'OFFERT PAR MOOVI' : 'À ENCAISSER';
+  }
 
   /// Temps et distance jusqu'au point de prise en charge (puis jusqu'à la
   /// destination une fois le client à bord).
@@ -692,7 +819,6 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
         ? 'Client Premium'
         : 'Client';
     final photo = _ride.clientPhotoUrl;
-    final done = _currentStep == ActiveRideStep.completed;
 
     return [
       Center(
@@ -774,7 +900,7 @@ class _ActiveRidePageState extends State<ActiveRidePage> {
                   fontWeight: FontWeight.w700,
                   color: MooviColors2.orange)),
           MonoLabel(
-            done ? (_isPaid ? 'RÉGLÉ' : 'À ENCAISSER') : 'ESTIMATION',
+            _priceLabel,
             size: 10,
             weight: FontWeight.w700,
             color: _isPaid ? MooviColors2.success : MooviColors2.ink,

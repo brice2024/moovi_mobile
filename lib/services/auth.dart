@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'api_client.dart';
@@ -10,36 +9,8 @@ import 'install_referrer.dart';
 import 'push_service.dart';
 import 'session.dart';
 
-/// Parcours de connexion annoncé par l'API ([AuthService.resolveLoginFlow]).
-enum LoginFlow {
-  /// Code de vérification envoyé par SMS (`/api/auth/otp/*`).
-  otp,
-
-  /// TEMPORAIRE (test fermé Play Store) : numéro seul, sans code SMS
-  /// (`POST /api/auth/phone-login`).
-  withoutOtp,
-}
-
-/// Réglages publics de la connexion (`GET /api/auth/config`).
-class AuthConfig {
-  const AuthConfig({required this.phoneLoginWithoutOtp, this.otpLength = 6});
-
-  factory AuthConfig.fromJson(Map<String, dynamic> json) => AuthConfig(
-        phoneLoginWithoutOtp: json['phoneLoginWithoutOtp'] == true,
-        otpLength: asNum(json['otpLength'])?.toInt() ?? 6,
-      );
-
-  /// Connexion par numéro seul, sans code SMS (`PHONE_LOGIN_WITHOUT_OTP`
-  /// côté API, temporaire).
-  final bool phoneLoginWithoutOtp;
-
-  /// Nombre de chiffres du code SMS.
-  final int otpLength;
-}
-
 /// Authentification via l'API Moovi : numéro de téléphone + code OTP
-/// reçu par SMS (ou, temporairement, numéro seul si l'API l'annonce), puis
-/// jetons JWT (accès + rafraîchissement).
+/// reçu par SMS, toujours exigé, puis jetons JWT (accès + rafraîchissement).
 class AuthService {
   AuthService._() {
     ApiClient.instance.onSessionExpired = () {
@@ -67,19 +38,9 @@ class AuthService {
   int resendCooldownSeconds = minResendCooldownSeconds;
 
   /// Vrai quand la session vient d'une connexion lancée depuis les écrans
-  /// d'authentification ([verifyOTPOrThrow], [phoneLogin]) et non d'une
-  /// restauration (ex. `refreshProfile` tardif de [restoreSession]).
+  /// d'authentification ([verifyOTPOrThrow]) et non d'une restauration
+  /// (ex. `refreshProfile` tardif de [restoreSession]).
   bool _freshLogin = false;
-
-  /// Durée pendant laquelle [fetchAuthConfig] garde les réglages en mémoire.
-  static const authConfigMaxAge = Duration(minutes: 5);
-
-  AuthConfig? _authConfig;
-  DateTime? _authConfigAt;
-
-  /// Horloge de [fetchAuthConfig] (remplaçable dans les tests).
-  @visibleForTesting
-  DateTime Function() clock = DateTime.now;
 
   /// Indique (une seule fois) si la dernière session publiée vient d'une
   /// connexion depuis les écrans d'authentification. Lu par l'AuthWrapper
@@ -141,48 +102,6 @@ class AuthService {
   /// Met à jour l'utilisateur courant à partir d'une réponse de l'API.
   AppUser updateUserFromJson(Map<String, dynamic> json) => _setUser(json);
 
-  /// Réglages publics de la connexion (`GET /api/auth/config`, sans
-  /// authentification), gardés en mémoire [authConfigMaxAge]. En cas
-  /// d'échec, l'[ApiException] de l'API (404 : API antérieure à cette route)
-  /// ou l'erreur réseau est relancée et rien n'est gardé en mémoire.
-  Future<AuthConfig> fetchAuthConfig() async {
-    final cached = _authConfig;
-    final at = _authConfigAt;
-    if (cached != null &&
-        at != null &&
-        clock().difference(at) < authConfigMaxAge) {
-      return cached;
-    }
-    final data = await ApiClient.instance
-        .request('GET', '/api/auth/config', authenticated: false);
-    final config = AuthConfig.fromJson(data);
-    _authConfig = config;
-    _authConfigAt = clock();
-    return config;
-  }
-
-  /// Oublie les réglages gardés en mémoire par [fetchAuthConfig] (ex.
-  /// connexion sans code désactivée entre-temps sur le serveur).
-  void clearAuthConfig() {
-    _authConfig = null;
-    _authConfigAt = null;
-  }
-
-  /// Parcours de connexion annoncé par l'API ([fetchAuthConfig]) :
-  /// [LoginFlow.withoutOtp] si `phoneLoginWithoutOtp` vaut vrai, sinon
-  /// [LoginFlow.otp]. Une API sans la route (404) garde le code SMS ; toute
-  /// autre erreur (réseau, 5xx…) est relancée, l'écran l'affiche alors sans
-  /// rien envoyer.
-  Future<LoginFlow> resolveLoginFlow() async {
-    try {
-      final config = await fetchAuthConfig();
-      return config.phoneLoginWithoutOtp ? LoginFlow.withoutOtp : LoginFlow.otp;
-    } on ApiException catch (e) {
-      if (e.statusCode == 404) return LoginFlow.otp;
-      rethrow;
-    }
-  }
-
   /// Demande l'envoi d'un code OTP par SMS (agrégateur Infobip côté API).
   Future<void> sendOTP(String phoneNumber) async {
     _pendingPhone = phoneNumber;
@@ -200,8 +119,10 @@ class AuthService {
   ///
   /// [acceptTerms] : l'utilisateur a coché les conditions d'utilisation et la
   /// politique de confidentialité. [firstName] / [lastName] (inscription) :
-  /// enregistrés juste après la vérification si le compte n'a pas encore de
-  /// nom (`PATCH /api/users/me`), avant de publier la session.
+  /// envoyés avec le code (enregistrés par l'API à la création du compte, et
+  /// donnés au parrain dans sa notification) ; en secours, enregistrés juste
+  /// après la vérification si le compte n'a toujours pas de nom
+  /// (`PATCH /api/users/me`), avant de publier la session.
   Future<AppUser> verifyOTPOrThrow(
     String code, {
     bool acceptTerms = false,
@@ -213,53 +134,21 @@ class AuthService {
       throw const ApiException(
           'Aucun code demandé pour ce numéro.', 400, 'NO_PENDING_OTP');
     }
+    final first = firstName?.trim() ?? '';
+    final last = lastName?.trim() ?? '';
     return _apply(
       await ApiClient.instance
           .request('POST', '/api/auth/otp/verify', authenticated: false, body: {
         'phoneNumber': _pendingPhone,
         'code': code,
         'acceptTerms': acceptTerms,
+        // Nom saisi à l'inscription : ignoré si le compte existe déjà.
+        if (first.isNotEmpty) 'firstName': first,
+        if (last.isNotEmpty) 'lastName': last,
         // Code d'un parrain, pris en compte à la création du compte.
         if (referralCode != null && referralCode.isNotEmpty)
           'referralCode': referralCode,
       }),
-      firstName: firstName,
-      lastName: lastName,
-    );
-  }
-
-  /// TEMPORAIRE (test fermé Play Store) : connexion par numéro seul, sans
-  /// code de vérification (`POST /api/auth/phone-login`), quand l'API
-  /// l'annonce ([resolveLoginFlow]). Refusée par l'API sinon (403
-  /// `PHONE_LOGIN_DISABLED`).
-  ///
-  /// [acceptTerms] est obligatoire côté API pour créer un compte (sinon 422
-  /// `TERMS_REQUIRED`). [firstName] / [lastName] (mode « Créer un compte »)
-  /// et [referralCode] ne sont envoyés que s'ils sont renseignés (chaîne
-  /// vide refusée) ; un code de parrainage inconnu donne 422
-  /// `INVALID_REFERRAL_CODE`, sans création de compte. La suite est celle de
-  /// [verifyOTPOrThrow] : jetons enregistrés, nom complété si besoin,
-  /// session publiée et marquée comme connexion fraîche.
-  Future<AppUser> phoneLogin(
-    String phoneNumber, {
-    String? firstName,
-    String? lastName,
-    String? referralCode,
-    bool acceptTerms = false,
-  }) async {
-    final first = firstName?.trim() ?? '';
-    final last = lastName?.trim() ?? '';
-    final referral = referralCode?.trim() ?? '';
-    return _apply(
-      await ApiClient.instance.request('POST', '/api/auth/phone-login',
-          authenticated: false,
-          body: {
-            'phoneNumber': phoneNumber,
-            'acceptTerms': acceptTerms,
-            if (first.isNotEmpty) 'firstName': first,
-            if (last.isNotEmpty) 'lastName': last,
-            if (referral.isNotEmpty) 'referralCode': referral,
-          }),
       firstName: firstName,
       lastName: lastName,
     );

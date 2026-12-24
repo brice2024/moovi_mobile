@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../../driversScreens/wallet/moovi_format.dart' show formatRate;
 import '../../functions.dart';
 import '../../services/api_client.dart';
 import '../../services/driver_service.dart';
@@ -180,6 +181,15 @@ class _RideCompletedPageState extends State<RideCompletedPage> {
   /// Moovi Free Ride (code sponsorisé) : le passager confirme la course,
   /// condition du versement au chauffeur par Moovi.
   bool get _sponsored => _ride['sponsored'] == true;
+
+  /// Taux de commission Moovi de la course, null si rien n'est prélevé
+  /// (mois gratuit des chauffeurs, `commissionFree`).
+  double? get _commissionRate {
+    if (_ride['commissionFree'] == true) return null;
+    final rate = asNum(_ride['commissionRate'])?.toDouble();
+    return rate != null && rate > 0 ? rate : kMooviCommissionRate;
+  }
+
   bool get _sponsoredConfirmed =>
       _confirmedNow || _ride['sponsoredConfirmed'] == true;
 
@@ -426,19 +436,20 @@ class _RideCompletedPageState extends State<RideCompletedPage> {
                                         : 'Validez le paiement sur votre téléphone, ou '
                                             'touchez « Mobile Money » pour réessayer.',
                               ),
-                            const SizedBox(height: 6),
-                            Align(
-                              alignment: Alignment.centerRight,
-                              child: Text(
-                                'Commission plateforme : '
-                                '${(kMooviCommissionRate * 100).round()} %',
-                                style: const TextStyle(
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: MooviColors2.ink,
+                            if (_commissionRate case final rate?) ...[
+                              const SizedBox(height: 6),
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: Text(
+                                  'Commission plateforme : ${formatRate(rate)}',
+                                  style: const TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: MooviColors2.ink,
+                                  ),
                                 ),
                               ),
-                            ),
+                            ],
                           ],
                           // Course terminée : on invite à noter le chauffeur
                           // (l'API accepte la note dès `completed`).

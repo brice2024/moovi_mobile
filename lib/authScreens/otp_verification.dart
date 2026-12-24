@@ -10,20 +10,20 @@ import 'package:moovi/widgets/moovi_scaffold.dart';
 
 import 'sign_or_login.dart' show authErrorMessage;
 
-/// « Vérification du numéro » (maquettes 25-26), étape de la connexion par
-/// code SMS (sauf connexion sans code annoncée temporairement par l'API,
-/// voir `Signorlogin`) : 6 cases, validation automatique au 6e chiffre, lien
-/// « Renvoyer le code » bloqué pendant le délai imposé par l'API.
+/// « Vérification du numéro » (maquettes 25-26), étape obligatoire de toute
+/// connexion ou inscription (voir `Signorlogin`) : 6 cases, validation
+/// automatique au 6e chiffre, lien « Renvoyer le code » bloqué pendant le
+/// délai imposé par l'API.
 ///
 /// Après une vérification réussie, la session est ouverte : l'AuthWrapper
 /// (première page) affiche « Numéro de téléphone vérifié » (maquette 27),
 /// demande le nom si besoin, puis l'accueil. Cet écran se contente donc de
 /// revenir à la première page.
 ///
-/// Code de parrainage refusé (`INVALID_REFERRAL_CODE`) : l'utilisateur
-/// continue sans code de parrainage (même code SMS, encore valable), ou
-/// revient au formulaire ; l'écran se ferme alors en renvoyant le message
-/// de l'API, affiché sous le champ du code de parrainage.
+/// Code de parrainage refusé (`INVALID_REFERRAL_CODE`) : l'utilisateur le
+/// corrige sur cet écran ou continue sans code de parrainage ; la
+/// vérification repart avec le même code SMS, encore valable (pas de nouvel
+/// SMS ni d'attente du délai de renvoi).
 class Otpverification extends StatefulWidget {
   /// Numéro national (sans indicatif).
   final String phoneNumber;
@@ -38,6 +38,10 @@ class Otpverification extends StatefulWidget {
   /// Code de parrainage saisi à l'inscription (facultatif).
   final String? referralCode;
 
+  /// Code de parrainage corrigé sur cet écran (null : sans code), pour que
+  /// le formulaire le reflète si l'utilisateur y revient.
+  final ValueChanged<String?>? onReferralCodeChanged;
+
   const Otpverification({
     super.key,
     required this.phoneNumber,
@@ -45,6 +49,7 @@ class Otpverification extends StatefulWidget {
     this.firstName,
     this.lastName,
     this.referralCode,
+    this.onReferralCodeChanged,
   });
 
   @override
@@ -65,8 +70,8 @@ class _OtpverificationState extends State<Otpverification> {
   /// Message affiché sous les cases (code refusé par l'API…).
   String? _error;
 
-  /// Code de parrainage envoyé à la vérification ; null après « Continuer
-  /// sans code de parrainage ».
+  /// Code de parrainage envoyé à la vérification (corrigé après un refus) ;
+  /// null après « Continuer sans code de parrainage ».
   late String? _referralCode = widget.referralCode;
   bool get _hasError => _error != null;
 
@@ -280,57 +285,53 @@ class _OtpverificationState extends State<Otpverification> {
 
   /// Code de parrainage refusé (422 `INVALID_REFERRAL_CODE`) : le compte
   /// n'est pas créé et l'API annule la vérification, le code SMS reste donc
-  /// valable. L'utilisateur choisit de continuer sans code de parrainage
-  /// (même code SMS, aucune tentative perdue) ou de corriger le code dans
-  /// le formulaire.
+  /// valable. L'utilisateur corrige le code de parrainage ici même ou
+  /// continue sans ; la vérification repart avec le même code SMS (ni
+  /// nouvel SMS, ni attente du délai de renvoi), tant que le code corrigé
+  /// est refusé.
   Future<void> _onInvalidReferral(ApiException e, String code) async {
-    final withoutReferral = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Colors.white,
-        title: const Text('Code de parrainage invalide'),
-        content: Text('${e.message}\n\nVous pouvez créer votre compte sans '
-            'code de parrainage, ou revenir corriger le code.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Corriger le code'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Continuer sans code de parrainage'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted) return;
-    if (withoutReferral != true) {
-      // Retour au formulaire : le message s'affiche sous le champ.
-      Navigator.of(context).pop(e.message);
-      return;
-    }
-    _referralCode = null;
-    final error = await _verify(code);
-    if (!mounted) return;
-    if (error == null) {
-      _done();
-      return;
-    }
-    if (error is ApiException &&
-        const {'OTP_EXPIRED', 'OTP_MAX_ATTEMPTS'}.contains(error.code)) {
-      // Code SMS plus valable : un nouveau code est envoyé (la prochaine
-      // vérification part sans code de parrainage).
-      setState(() => _verifying = false);
-      _clearCode();
-      await _resendCode(
-        force: true,
-        sentMessage: 'Votre code n\'est plus valable : un nouveau code vous '
-            'a été envoyé par SMS.',
+    var refusal = e;
+    while (true) {
+      final corrected = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => _ReferralFixDialog(
+          message: refusal.message,
+          initialCode: _referralCode ?? '',
+        ),
       );
+      if (!mounted) return;
+      // Chaîne vide : « Continuer sans code de parrainage ».
+      _referralCode = corrected == null || corrected.isEmpty ? null : corrected;
+      widget.onReferralCodeChanged?.call(_referralCode);
+      final error = await _verify(code);
+      if (!mounted) return;
+      if (error == null) {
+        _done();
+        return;
+      }
+      if (error is ApiException &&
+          error.code == 'INVALID_REFERRAL_CODE' &&
+          _referralCode != null) {
+        refusal = error;
+        continue;
+      }
+      if (error is ApiException &&
+          const {'OTP_EXPIRED', 'OTP_MAX_ATTEMPTS'}.contains(error.code)) {
+        // Code SMS plus valable : un nouveau code est envoyé (la prochaine
+        // vérification garde le code de parrainage choisi).
+        setState(() => _verifying = false);
+        _clearCode();
+        await _resendCode(
+          force: true,
+          sentMessage: 'Votre code n\'est plus valable : un nouveau code vous '
+              'a été envoyé par SMS.',
+        );
+        return;
+      }
+      _showError(error);
       return;
     }
-    _showError(error);
   }
 
   // ------------------------------------------------------------------ UI
@@ -516,6 +517,78 @@ class _OtpverificationState extends State<Otpverification> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Code de parrainage refusé : correction sur place, ou inscription sans
+/// code de parrainage. Renvoie le code corrigé (en majuscules), ou une
+/// chaîne vide pour continuer sans code.
+class _ReferralFixDialog extends StatefulWidget {
+  const _ReferralFixDialog({required this.message, required this.initialCode});
+
+  /// Message de refus de l'API.
+  final String message;
+
+  /// Code refusé, prérempli pour être corrigé.
+  final String initialCode;
+
+  @override
+  State<_ReferralFixDialog> createState() => _ReferralFixDialogState();
+}
+
+class _ReferralFixDialogState extends State<_ReferralFixDialog> {
+  late final _controller = TextEditingController(text: widget.initialCode);
+
+  String get _code => _controller.text.trim().toUpperCase();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    if (_code.isNotEmpty) Navigator.pop(context, _code);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: Colors.white,
+      title: const Text('Code de parrainage invalide'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('${widget.message}\n\nCorrigez le code, ou créez votre compte '
+              'sans code de parrainage. Le code reçu par SMS reste valable.'),
+          const SizedBox(height: 14),
+          TextField(
+            key: const ValueKey('referral-fix-field'),
+            controller: _controller,
+            autofocus: true,
+            textCapitalization: TextCapitalization.characters,
+            textInputAction: TextInputAction.done,
+            decoration: const InputDecoration(
+              labelText: 'Code de parrainage',
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (_) => setState(() {}),
+            onSubmitted: (_) => _submit(),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, ''),
+          child: const Text('Continuer sans code de parrainage'),
+        ),
+        TextButton(
+          onPressed: _code.isEmpty ? null : _submit,
+          child: const Text('Valider le code'),
+        ),
+      ],
     );
   }
 }

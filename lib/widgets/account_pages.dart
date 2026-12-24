@@ -143,7 +143,9 @@ class _SupportPageState extends State<SupportPage> {
       'Pourquoi je ne peux pas me mettre en ligne ?',
       'Votre dossier doit être validé et votre wallet doit avoir un solde '
           'positif : la commission Moovi (part du prix final) y est '
-          'prélevée à la fin de chaque course. À 0 ou moins, rechargez-le.'
+          'prélevée à la fin de chaque course. À 0 ou moins, rechargez-le. '
+          "Pendant le mois gratuit annoncé par Moovi, rien n'est prélevé et "
+          'un solde vide ne bloque pas.'
     ),
   ];
 

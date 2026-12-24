@@ -497,22 +497,32 @@ class _OffersPageState extends State<OffersPage> {
     );
   }
 
-  /// Alerte solde faible / compte bloqué (tap = wallet).
+  /// Alerte solde faible / compte bloqué, ou fin proche du mois gratuit
+  /// (derniers jours annoncés par l'API) (tap = wallet).
   Widget _walletWarning() {
     return ValueListenableBuilder<WalletInfo?>(
       valueListenable: _wallet,
       builder: (context, w, _) {
-        if (w == null || (!w.isBlocked && !w.isLow)) {
+        if (w == null ||
+            (!w.isBlocked && !w.isLow && !w.freePeriod.endingSoon)) {
           return const SizedBox.shrink();
         }
+        final label = rechargeAvailable(w) ? 'Recharger' : 'Wallet';
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
-          child: WalletAlertBanner(
-            wallet: w,
-            onTap: _openWallet,
-            onRecharge: _openWalletAction,
-            rechargeLabel: rechargeAvailable(w) ? 'Recharger' : 'Wallet',
-          ),
+          child: w.isBlocked || w.isLow
+              ? WalletAlertBanner(
+                  wallet: w,
+                  onTap: _openWallet,
+                  onRecharge: _openWalletAction,
+                  rechargeLabel: label,
+                )
+              : FreePeriodBanner(
+                  wallet: w,
+                  onTap: _openWallet,
+                  onRecharge: _openWalletAction,
+                  rechargeLabel: label,
+                ),
         );
       },
     );

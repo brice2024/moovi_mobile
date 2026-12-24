@@ -147,6 +147,19 @@ class _DriverWalletPageState extends State<DriverWalletPage> {
     );
   }
 
+  /// Légende de la commission : prélèvement à chaque course ou, pendant le
+  /// mois gratuit, taux appliqué à partir du premier jour payant.
+  static String _commissionCaption(WalletInfo w) {
+    final first = w.freePeriod.endsOn;
+    if (!w.freePeriod.active) {
+      return 'Prélevée automatiquement sur chaque course terminée';
+    }
+    return first == null
+        ? 'Mois gratuit : aucune commission pour le moment'
+        : 'Mois gratuit, puis ${formatRate(w.commissionRate)} à partir du '
+            '${formatDayMonth(first)}';
+  }
+
   Widget _content(WalletInfo w) {
     final entries = walletEntries(w.transactions).take(5).toList();
     final active = w.serviceActive;
@@ -191,6 +204,15 @@ class _DriverWalletPageState extends State<DriverWalletPage> {
                 color: MooviColors2.action),
           ]),
         ),
+        // Mois gratuit : jours restants, taux appliqué ensuite.
+        if (w.freePeriod.active) ...[
+          const SizedBox(height: 12),
+          FreePeriodBanner(
+            wallet: w,
+            rechargeLabel: rechargeAvailable(w) ? 'Recharger' : 'Assistance',
+            onRecharge: rechargeAvailable(w) ? _recharge : _openSupport,
+          ),
+        ],
         if (w.isBlocked || w.isLow) ...[
           const SizedBox(height: 12),
           WalletAlertBanner(
@@ -273,9 +295,14 @@ class _DriverWalletPageState extends State<DriverWalletPage> {
         ),
         const SizedBox(height: 6),
         Text(
-          'Les commissions (${formatRate(w.commissionRate)} du prix final) sont '
-          'prélevées sur ce solde à la fin de chaque course. À ${w.money(w.minBalance)} '
-          'ou moins, vous ne recevez plus de nouvelles courses.',
+          w.freePeriod.active
+              ? 'Mois gratuit : rien n\'est prélevé et un solde vide ne bloque pas. '
+                  'Ensuite, les commissions (${formatRate(w.commissionRate)} du prix final) '
+                  'seront prélevées sur ce solde à la fin de chaque course ; à '
+                  '${w.money(w.minBalance)} ou moins, vous ne recevrez plus de nouvelles courses.'
+              : 'Les commissions (${formatRate(w.commissionRate)} du prix final) sont '
+                  'prélevées sur ce solde à la fin de chaque course. À ${w.money(w.minBalance)} '
+                  'ou moins, vous ne recevez plus de nouvelles courses.',
           style: const TextStyle(
               fontSize: 12, height: 1.35, color: MooviColors2.textGrey),
         ),
@@ -325,17 +352,18 @@ class _DriverWalletPageState extends State<DriverWalletPage> {
         ),
         const SizedBox(height: 18),
         Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          const Expanded(
+          Expanded(
             child:
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Commission par course',
+              const Text('Commission par course',
                   style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-              SizedBox(height: 2),
-              Text('Prélevée automatiquement sur chaque course terminée',
-                  style: TextStyle(fontSize: 12, color: MooviColors2.textGrey)),
+              const SizedBox(height: 2),
+              Text(_commissionCaption(w),
+                  style: const TextStyle(fontSize: 12, color: MooviColors2.textGrey)),
             ]),
           ),
-          Text(formatRate(w.commissionRate),
+          // Mois gratuit : 0 % aujourd'hui, le taux suivant est en légende.
+          Text(w.freePeriod.active ? formatRate(0) : formatRate(w.commissionRate),
               style: const TextStyle(
                   fontSize: 26,
                   fontWeight: FontWeight.w700,

@@ -30,9 +30,8 @@ String authErrorMessage(Object error) {
 /// acceptation des conditions, « Continuer ». Le lien « Créer un compte »
 /// passe en mode inscription (prénom obligatoire, nom facultatif).
 ///
-/// « Continuer » lit d'abord les réglages de l'API (`GET /api/auth/config`) :
-/// connexion directe par numéro seul si `phoneLoginWithoutOtp` vaut vrai
-/// (temporaire, test fermé Play Store), sinon envoi d'un code SMS.
+/// « Continuer » envoie un code SMS (`POST /api/auth/otp/send`) puis ouvre
+/// l'écran du code : le code est exigé pour toute connexion et inscription.
 class Signorlogin extends StatefulWidget {
   const Signorlogin({super.key});
 
@@ -46,12 +45,6 @@ class _SignorloginState extends State<Signorlogin> {
   final _lastNameController = TextEditingController();
   final _referralController = TextEditingController();
   final _phoneFocus = FocusNode();
-  final _referralFocus = FocusNode();
-
-  /// Code de parrainage refusé par l'API (`INVALID_REFERRAL_CODE`), à la
-  /// vérification du code SMS ou à la connexion sans code : message affiché
-  /// sous le champ.
-  String? _referralError;
 
   late final TapGestureRecognizer _termsTap = TapGestureRecognizer()
     ..onTap = () => _openLink(_termsUrl);
@@ -101,7 +94,6 @@ class _SignorloginState extends State<Signorlogin> {
     _lastNameController.dispose();
     _referralController.dispose();
     _phoneFocus.dispose();
-    _referralFocus.dispose();
     _termsTap.dispose();
     _privacyTap.dispose();
     super.dispose();
@@ -215,14 +207,6 @@ class _SignorloginState extends State<Signorlogin> {
 
     setState(() => _sending = true);
     try {
-      if (await _loginWithoutOtp(
-          fullNumber, firstName, lastName, referralCode)) {
-        // Connecté : l'AuthWrapper remplace cet écran par « Numéro de
-        // téléphone vérifié » (maquette 27), qui demande le nom si besoin
-        // puis ouvre l'accueil.
-        if (mounted) setState(() => _sending = false);
-        return;
-      }
       // Envoi d'un code de vérification (POST /api/auth/otp/send).
       await AuthService.instance.sendOTP(fullNumber);
     } catch (e) {
@@ -234,9 +218,7 @@ class _SignorloginState extends State<Signorlogin> {
 
     if (!mounted) return;
     setState(() => _sending = false);
-    // L'écran du code revient ici avec un message seulement si l'utilisateur
-    // choisit de corriger un code de parrainage refusé.
-    final referralError = await Navigator.push<String>(
+    await Navigator.push<void>(
       context,
       MaterialPageRoute(
         builder: (context) => Otpverification(
@@ -245,71 +227,24 @@ class _SignorloginState extends State<Signorlogin> {
           firstName: firstName,
           lastName: lastName,
           referralCode: referralCode,
+          // Code de parrainage refusé puis corrigé (ou retiré) sur l'écran
+          // du code : le champ le reflète si l'utilisateur revient ici.
+          onReferralCodeChanged: (code) {
+            if (mounted) _referralController.text = code ?? '';
+          },
         ),
       ),
     );
-    if (!mounted || referralError == null) return;
-    _showReferralError(referralError);
   }
 
-  /// Connexion par numéro seul, sans code SMS (`POST /api/auth/phone-login`),
-  /// si l'API l'annonce (`GET /api/auth/config`, `phoneLoginWithoutOtp`).
-  ///
-  /// Renvoie false pour passer au code SMS : réglage à faux, API sans la
-  /// route (404), numéro déjà inscrit (409 `OTP_REQUIRED` : la connexion à un
-  /// compte existant exige toujours le code) ou connexion sans code
-  /// désactivée entre-temps sur le serveur (403 `PHONE_LOGIN_DISABLED`).
-  /// Toute autre erreur (réseau, code de parrainage refusé…) est relancée.
-  Future<bool> _loginWithoutOtp(String fullNumber, String? firstName,
-      String? lastName, String? referralCode) async {
-    final auth = AuthService.instance;
-    if (await auth.resolveLoginFlow() != LoginFlow.withoutOtp) return false;
-    try {
-      await auth.phoneLogin(
-        fullNumber,
-        firstName: firstName,
-        lastName: lastName,
-        referralCode: referralCode,
-        // Conditions cochées (obligatoire pour continuer).
-        acceptTerms: true,
-      );
-      return true;
-    } on ApiException catch (e) {
-      // Compte déjà inscrit : code SMS obligatoire (le réglage reste valable
-      // pour les nouveaux comptes, on le garde en mémoire).
-      if (e.code == 'OTP_REQUIRED') return false;
-      if (e.code != 'PHONE_LOGIN_DISABLED') rethrow;
-      auth.clearAuthConfig();
-      return false;
-    }
-  }
-
-  /// Échec avant l'écran du code ou l'ouverture de la session. Un code de
-  /// parrainage refusé (`INVALID_REFERRAL_CODE`, connexion sans code)
-  /// s'affiche sous son champ ; les autres erreurs dans un bandeau.
+  /// Échec de l'envoi du code SMS (numéro invalide, trop de demandes,
+  /// réseau…) : message dans un bandeau, l'écran du code ne s'ouvre pas.
   void _showError(Object error) {
     if (!mounted) return;
-    final message = authErrorMessage(error);
     setState(() => _sending = false);
-    if (error is ApiException && error.code == 'INVALID_REFERRAL_CODE') {
-      _showReferralError(message);
-      return;
-    }
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
+      SnackBar(content: Text(authErrorMessage(error))),
     );
-  }
-
-  /// Message [message] sous le champ du code de parrainage, qui prend le
-  /// focus (une fois réactivé, après la reconstruction).
-  void _showReferralError(String message) {
-    setState(() {
-      _signUp = true;
-      _referralError = message;
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _referralFocus.requestFocus();
-    });
   }
 
   // ------------------------------------------------------------------- UI
@@ -323,9 +258,8 @@ class _SignorloginState extends State<Signorlogin> {
 
   static const _boxRadius = BorderRadius.all(Radius.circular(8));
 
-  /// Case à bordure grise (maquette 24), orange-rouge au focus ; rouge avec
-  /// [errorText] en dessous en cas d'erreur.
-  InputDecoration _boxDecoration(String hint, {String? errorText}) {
+  /// Case à bordure grise (maquette 24), orange-rouge au focus.
+  InputDecoration _boxDecoration(String hint) {
     OutlineInputBorder border(Color color, double width) => OutlineInputBorder(
           borderRadius: _boxRadius,
           borderSide: BorderSide(color: color, width: width),
@@ -345,10 +279,6 @@ class _SignorloginState extends State<Signorlogin> {
       enabledBorder: border(MooviColors2.textGrey, 1),
       disabledBorder: border(MooviColors2.border, 1),
       focusedBorder: border(MooviColors2.action, 1.5),
-      errorText: errorText,
-      errorMaxLines: 3,
-      errorBorder: border(MooviColors2.danger, 1),
-      focusedErrorBorder: border(MooviColors2.danger, 1.5),
     );
   }
 
@@ -380,23 +310,15 @@ class _SignorloginState extends State<Signorlogin> {
           const SizedBox(height: 12),
           // Code d'un parrain (« Invite 5 amis ») : la 1re course payée du
           // filleul compte pour la course gratuite du parrain (referralCode
-          // de POST /api/auth/otp/verify ou, temporairement,
-          // /api/auth/phone-login). Prérempli après une installation depuis
-          // un lien d'invitation (InstallReferrer).
+          // de POST /api/auth/otp/verify). Prérempli après une installation
+          // depuis un lien d'invitation (InstallReferrer).
           TextField(
             controller: _referralController,
-            focusNode: _referralFocus,
             enabled: !_sending,
             textCapitalization: TextCapitalization.characters,
             textInputAction: TextInputAction.next,
             style: _fieldText,
-            decoration: _boxDecoration('Code de parrainage (facultatif)',
-                errorText: _referralError),
-            onChanged: (_) {
-              if (_referralError != null) {
-                setState(() => _referralError = null);
-              }
-            },
+            decoration: _boxDecoration('Code de parrainage (facultatif)'),
           ),
         ],
       ),

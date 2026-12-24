@@ -586,8 +586,13 @@ class _WalletCard extends StatelessWidget {
                     ),
                     if (w != null && !w.serviceActive) ...[
                       const SizedBox(height: 4),
-                      const Text('Service suspendu • Solde insuffisant',
-                          style: TextStyle(
+                      // Pendant le mois gratuit, le solde ne suspend pas :
+                      // la raison est alors le dossier (comme « Mon Wallet »).
+                      Text(
+                          w.isBlocked
+                              ? 'Service suspendu • Solde insuffisant'
+                              : 'Service suspendu • Dossier non validé',
+                          style: const TextStyle(
                               fontSize: 12, color: MooviColors2.danger)),
                     ],
                   ]),

@@ -4,7 +4,7 @@ import 'package:moovi/driversScreens/wallet/moovi_format.dart';
 import 'package:moovi/widgets/moovi_scaffold.dart' show MooviHeader;
 
 import '../../driversScreens/test/driver_theme.dart' show MonoLabel, RouteLine;
-import '../../functions.dart' show RideType;
+import '../../functions.dart' show RideType, confirmSponsoredRide;
 import '../../services/api_client.dart';
 import '../../services/realtime_service.dart';
 import '../../theme/moovi_countries.dart';
@@ -96,7 +96,8 @@ class _HistoryPageState extends State<HistoryPage> {
                       padding: EdgeInsets.fromLTRB(20, 4, 20, mooviNavBarInset(context)),
                       itemCount: rides.length,
                       separatorBuilder: (_, __) => const SizedBox(height: 12),
-                      itemBuilder: (context, i) => _RideCard(data: rides[i]),
+                      itemBuilder: (context, i) =>
+                          _RideCard(data: rides[i], onChanged: _refresh.call),
                     );
                   },
                 ),
@@ -109,13 +110,24 @@ class _HistoryPageState extends State<HistoryPage> {
   }
 }
 
+/// Moovi Free Ride : course sponsorisée terminée que le passager n'a pas
+/// encore confirmée (condition du versement au chauffeur par Moovi).
+bool _awaitsSponsoredConfirmation(Map<String, dynamic> d) =>
+    d['sponsored'] == true &&
+    d['sponsoredConfirmed'] != true &&
+    d['status']?.toString() == 'completed';
+
 (String, Color) _statusOf(Map<String, dynamic> d) {
   const pending = Color(0xFFE07B00);
+  if (_awaitsSponsoredConfirmation(d)) return ('À CONFIRMER', pending);
+  if (d['sponsored'] == true && d['status']?.toString() == 'completed') {
+    return ('OFFERT PAR MOOVI', MooviColors2.success);
+  }
   if (d['isPaid'] == true) {
     final label = switch (d['paymentMethod']?.toString()) {
       'cash' => 'PAYÉ · ESPÈCES',
       'mobile_money' => 'PAYÉ · MOBILE MONEY',
-      'moovi_promo' => 'OFFERT PAR MOOVI',
+      'moovi_promo' || 'sponsored' => 'OFFERT PAR MOOVI',
       _ => 'PAYÉ',
     };
     return (label, MooviColors2.success);
@@ -133,8 +145,11 @@ class _HistoryPageState extends State<HistoryPage> {
 }
 
 class _RideCard extends StatelessWidget {
-  const _RideCard({required this.data});
+  const _RideCard({required this.data, required this.onChanged});
   final Map<String, dynamic> data;
+
+  /// Recharge la liste (course sponsorisée confirmée).
+  final VoidCallback onChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -216,7 +231,78 @@ class _RideCard extends StatelessWidget {
           ),
           const SizedBox(height: 14),
           RouteLine(from: from, to: to, addressSize: 14),
+          // Course sponsorisée pas encore confirmée (application fermée
+          // avant la confirmation) : le passager peut la confirmer ici.
+          if (_awaitsSponsoredConfirmation(data) && data['id'] != null) ...[
+            const SizedBox(height: 14),
+            Text(
+              'Confirmez la course pour que Moovi paie votre chauffeur. '
+              "Vous n'avez rien à payer.",
+              style: MooviText.muted.copyWith(fontSize: 12.5),
+            ),
+            const SizedBox(height: 8),
+            _ConfirmSponsoredButton(
+              rideId: data['id'].toString(),
+              onConfirmed: onChanged,
+            ),
+          ],
         ],
+      ),
+    );
+  }
+}
+
+/// « Confirmer la course » (Moovi Free Ride) depuis l'historique.
+class _ConfirmSponsoredButton extends StatefulWidget {
+  const _ConfirmSponsoredButton({required this.rideId, required this.onConfirmed});
+  final String rideId;
+  final VoidCallback onConfirmed;
+
+  @override
+  State<_ConfirmSponsoredButton> createState() => _ConfirmSponsoredButtonState();
+}
+
+class _ConfirmSponsoredButtonState extends State<_ConfirmSponsoredButton> {
+  bool _busy = false;
+
+  Future<void> _confirm() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await confirmSponsoredRide(widget.rideId);
+      messenger.showSnackBar(const SnackBar(
+        content: Text("Merci, course confirmée. Vous n'avez rien à payer."),
+      ));
+      widget.onConfirmed();
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(errorMessage(e))));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: double.infinity,
+      child: OutlinedButton.icon(
+        key: ValueKey('history-confirm-${widget.rideId}'),
+        onPressed: _busy ? null : _confirm,
+        icon: _busy
+            ? const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2, color: MooviColors2.action),
+              )
+            : const Icon(Icons.check_circle_outline_rounded, size: 18),
+        label: const Text('Confirmer la course',
+            style: TextStyle(fontWeight: FontWeight.w700)),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: MooviColors2.action,
+          side: const BorderSide(color: MooviColors2.action),
+          shape: const StadiumBorder(),
+        ),
       ),
     );
   }

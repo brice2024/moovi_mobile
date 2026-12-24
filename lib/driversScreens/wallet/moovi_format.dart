@@ -115,6 +115,10 @@ String formatDayHeader(DateTime day) {
 String formatMonth(DateTime month) =>
     '${kMonthsFr[month.month - 1]} ${month.year}';
 
+/// Jour et mois en toutes lettres : "1er février", "31 janvier".
+String formatDayMonth(DateTime day) =>
+    '${day.day == 1 ? '1er' : day.day} ${kMonthsFr[day.month - 1].toLowerCase()}';
+
 /// Paramètre `month` de l'API : "2024-10".
 String apiMonth(DateTime month) =>
     '${month.year}-${month.month.toString().padLeft(2, '0')}';

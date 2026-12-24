@@ -36,6 +36,9 @@ class _NotificationsPageState extends State<NotificationsPage> {
       case 'wallet_adjustment':
       case 'wallet_low':
       case 'wallet_blocked':
+      case 'free_period_started':
+      case 'free_period_ending':
+      case 'free_period_ended':
         return Icons.account_balance_wallet_rounded;
       case 'document_reviewed':
       case 'driver_verification':
@@ -80,7 +83,10 @@ class _NotificationsPageState extends State<NotificationsPage> {
       'wallet_recharged' ||
       'wallet_adjustment' ||
       'wallet_low' ||
-      'wallet_blocked' =>
+      'wallet_blocked' ||
+      'free_period_started' ||
+      'free_period_ending' ||
+      'free_period_ended' =>
         const DriverWalletPage(),
       final t? when referralNotificationTypes.contains(t) =>
         const ReferralPage(),

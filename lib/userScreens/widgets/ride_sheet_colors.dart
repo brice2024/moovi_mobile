@@ -210,8 +210,16 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
 
   RidePriceRange? get _range => _rangeFor(_selected);
 
-  /// Prix maximum d'une course sponsorisée (null : pas de plafond).
-  int? get _promoCap => _promo?.sponsored == true ? _promo!.maxAmount : null;
+  /// Prix maximum d'une course sponsorisée (null : pas de plafond), arrondi
+  /// au pas inférieur de la catégorie : l'API arrondit le prix demandé au pas
+  /// le plus proche avant de le comparer au plafond (2 030 serait envoyé
+  /// 2 050, refusé ; 2 000 passe).
+  int? get _promoCap {
+    final cap = _promo?.sponsored == true ? _promo!.maxAmount : null;
+    if (cap == null) return null;
+    final step = _range?.step ?? 1;
+    return cap - cap % step;
+  }
 
   /// Prix maximum du sélecteur : plafond de l'API, ou du code sponsorisé.
   int? get _maxPrice {
@@ -258,6 +266,8 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
       if (!mounted) return;
       setState(() {
         _promo = info;
+        // Code tel que l'API l'a reconnu (majuscules) : plus « en attente ».
+        _promoController.text = info.code;
         _promoBusy = false;
         _clampToCap();
       });
@@ -270,17 +280,29 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
     }
   }
 
+  /// Oublie le code vérifié. Un prix baissé seulement à cause de son plafond
+  /// revient au prix conseillé.
+  void _dropPromo() {
+    _promo = null;
+    if (_clampedByCap) {
+      _price = _range?.suggested ?? _price;
+      _touched = false;
+    }
+    _clampedByCap = false;
+  }
+
   void _removePromo() => setState(() {
-        _promo = null;
+        _dropPromo();
         _promoError = null;
         _promoController.clear();
-        if (_clampedByCap) {
-          // Prix baissé seulement à cause du code : retour au prix conseillé.
-          _price = _range?.suggested ?? _price;
-          _touched = false;
-        }
-        _clampedByCap = false;
       });
+
+  /// Code saisi mais pas (ou plus) appliqué : texte du champ ouvert sans
+  /// code vérifié correspondant.
+  bool get _promoPending {
+    final typed = _promoController.text.trim().toUpperCase();
+    return _promoOpen && typed.isNotEmpty && typed != _promo?.code;
+  }
 
   @override
   void dispose() {
@@ -326,7 +348,10 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
       if (range == null) {
         _price = null;
         _touched = false;
-      } else if (!_touched || _price == null) {
+      } else if (!_touched || _clampedByCap || _price == null) {
+        // Prix baissé seulement par le plafond du code : repris du nouveau
+        // prix conseillé (puis rabaissé au plafond ci-dessous), pour que
+        // « Retirer » rétablisse le bon prix.
         _price = range.suggested;
         _touched = false;
       } else {
@@ -358,8 +383,31 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
   }
 
   Future<void> _submit() async {
+    // Vérification du code en cours : la commande attend son résultat.
+    if (_submitting || _promoBusy || _price == null) return;
+    if (_promoPending) {
+      if (_promoError != null) {
+        // Code refusé encore dans le champ : le passager le retire (×) pour
+        // commander sans code, en connaissance de cause.
+        widget.onMessage('Code promo refusé : retirez-le pour commander '
+            'sans code.');
+        return;
+      }
+      // Code saisi sans « Appliquer » : vérifié d'abord, sinon la course
+      // partirait sans lui, au prix plein.
+      final before = _price;
+      await _applyPromo();
+      if (!mounted || _promo == null) return;
+      if (_price != before) {
+        // Prix ramené au plafond du code sponsorisé : le passager voit le
+        // nouveau prix avant de commander.
+        widget.onMessage('Code appliqué : prix ramené au plafond du code. '
+            'Vérifiez le prix puis commandez.');
+        return;
+      }
+    }
     final price = _price;
-    if (_submitting || price == null) return;
+    if (price == null) return;
     final cap = _promoCap;
     if (cap != null && price > cap) {
       widget.onMessage('Ce code offre une course jusqu\'à '
@@ -413,10 +461,11 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
       if (e.code == 'INVALID_PROMO_CODE' ||
           (e.code?.startsWith('PROMO_') ?? false)) {
         // Code devenu invalide (épuisé, déjà utilisé…) : on le signale sur
-        // le champ ; le passager peut commander sans code.
+        // le champ, le prix baissé par son plafond revient au prix
+        // conseillé ; le passager retire le code pour commander sans lui.
         setState(() {
           _promoError = e.message;
-          if (e.code != 'PROMO_OVER_CAP') _promo = null;
+          if (e.code != 'PROMO_OVER_CAP') _dropPromo();
           _promoOpen = true;
         });
         widget.onMessage(e.message);
@@ -564,6 +613,13 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
               onOpen: () => setState(() => _promoOpen = true),
               onApply: _applyPromo,
               onRemove: _removePromo,
+              // Nouveau code tapé après un refus : il sera vérifié à la
+              // commande.
+              onChanged: (_) {
+                if (_promoError != null && _promo == null) {
+                  setState(() => _promoError = null);
+                }
+              },
             ),
             if (at != null)
               Padding(
@@ -599,7 +655,7 @@ class _RideSelectionSheetState extends State<RideSelectionSheet> {
               label:
                   at == null ? 'TROUVER UN CHAUFFEUR' : 'PLANIFIER LA COURSE',
               loading: _submitting,
-              onTap: _price == null ? null : _submit,
+              onTap: _price == null || _promoBusy ? null : _submit,
             ),
           ],
         ),
@@ -842,6 +898,7 @@ class _PromoSection extends StatelessWidget {
     required this.onOpen,
     required this.onApply,
     required this.onRemove,
+    this.onChanged,
   });
 
   final PromoCodeInfo? promo;
@@ -855,7 +912,10 @@ class _PromoSection extends StatelessWidget {
   final TextEditingController controller;
   final VoidCallback onOpen;
   final VoidCallback onApply;
+
+  /// Retire le code (appliqué, ou saisi / refusé dans le champ).
   final VoidCallback onRemove;
+  final ValueChanged<String>? onChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -965,9 +1025,17 @@ class _PromoSection extends StatelessWidget {
                 textCapitalization: TextCapitalization.characters,
                 textInputAction: TextInputAction.done,
                 onSubmitted: (_) => onApply(),
+                onChanged: onChanged,
                 decoration: InputDecoration(
                   hintText: 'Code promo',
                   isDense: true,
+                  // Vide le champ : commande sans code (après un refus).
+                  suffixIcon: IconButton(
+                    key: const ValueKey('promo-code-clear'),
+                    tooltip: 'Retirer le code',
+                    onPressed: busy ? null : onRemove,
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                  ),
                   contentPadding:
                       const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                   border: OutlineInputBorder(
