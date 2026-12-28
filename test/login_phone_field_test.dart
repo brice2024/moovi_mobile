@@ -63,6 +63,29 @@ void main() {
         findsOneWidget);
   });
 
+  testWidgets(
+      'Gabon : 8 chiffres commençant par 0 refusés (chiffre oublié, ancien '
+      'numéro)', (t) async {
+    await pumpLogin(t);
+    await chooseCountry(t, 'Gabon');
+    await t.tap(phone);
+    await t.enterText(phone, '07458587');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await t.pump();
+    expect(
+        find.text('Le numéro doit comporter 8 chiffres (9 avec le 0 initial).'),
+        findsOneWidget);
+
+    // Complété (9 chiffres avec le 0) ou sans le 0 : accepté.
+    for (final ok in ['074585887', '74585887']) {
+      await t.enterText(phone, ok);
+      FocusManager.instance.primaryFocus?.unfocus();
+      await t.pump();
+      expect(find.textContaining('Le numéro doit comporter'), findsNothing,
+          reason: ok);
+    }
+  });
+
   testWidgets('champ plein : la frappe en trop est ignorée', (t) async {
     await pumpLogin(t);
     await t.enterText(phone, '612345678');

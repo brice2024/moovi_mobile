@@ -147,7 +147,11 @@ class _SignorloginState extends State<Signorlogin> {
   }
 
   bool get _phoneValid {
-    final n = _nationalNumber.length;
+    final national = _nationalNumber;
+    // Gabon : un 0 initial resté après le retrait du 0 national (8 chiffres
+    // commençant par 0) donnerait un numéro inexistant.
+    if (_country.strictTrunkZero && national.startsWith('0')) return false;
+    final n = national.length;
     return n >= _minDigits && n <= _maxDigits;
   }
 

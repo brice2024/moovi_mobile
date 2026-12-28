@@ -16,6 +16,7 @@ class MooviCountry {
     required this.priceSteps,
     this.trunkZero = false,
     this.nationalDigits,
+    this.strictTrunkZero = false,
   });
 
   /// Code ISO alpha-2 (ex. « TG »), utilisé par le sélecteur d'indicatif.
@@ -48,6 +49,11 @@ class MooviCountry {
   /// n'est plus à jour (Gabon : 8, elle en indique 9). Null : longueurs de
   /// cette liste.
   final int? nationalDigits;
+
+  /// Le « 0 » initial n'est accepté qu'avec le format national complet : le
+  /// numéro international ne commence jamais par 0 (Gabon : « 07458587 »,
+  /// chiffre oublié ou ancien numéro à 8 chiffres, est refusé).
+  final bool strictTrunkZero;
 }
 
 const MooviCountry kTogo = MooviCountry(
@@ -59,7 +65,7 @@ const MooviCountry kTogo = MooviCountry(
 const MooviCountry kGabon = MooviCountry(
     iso2: 'GA', iso3: 'GAB', name: 'Gabon', dialCode: '+241',
     currency: 'XAF', mobileMoney: true, priceSteps: [500, 1000, 2000],
-    trunkZero: true, nationalDigits: 8);
+    trunkZero: true, nationalDigits: 8, strictTrunkZero: true);
 
 const MooviCountry kSenegal = MooviCountry(
     iso2: 'SN', iso3: 'SEN', name: 'Sénégal', dialCode: '+221',

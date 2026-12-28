@@ -335,6 +335,24 @@ void main() {
       });
     }
 
+    testWidgets('Gabon, 8 chiffres commençant par 0 : aucun code envoyé',
+        (t) async {
+      serve({'POST /api/auth/otp/send': () => otpSent()});
+      await pumpScreen(t);
+      await t.tap(find.bySemanticsLabel(RegExp(r'^Indicatif ')));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Gabon'));
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(TextField).last, '07458587');
+      await t.tap(find.byType(Checkbox));
+      await t.pump();
+      await t.tap(find.text('Continuer'));
+      await settle(t);
+
+      expect(calls, isEmpty);
+      expect(find.byType(Otpverification), findsNothing);
+    });
+
     /// API dont seuls les codes de parrainage de [valid] sont acceptés.
     http.Response verifyWithReferrals(Set<String> valid) {
       final code = bodies['POST /api/auth/otp/verify']?['referralCode'];
