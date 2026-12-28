@@ -15,6 +15,7 @@ class MooviCountry {
     required this.mobileMoney,
     required this.priceSteps,
     this.trunkZero = false,
+    this.nationalDigits,
   });
 
   /// Code ISO alpha-2 (ex. « TG »), utilisé par le sélecteur d'indicatif.
@@ -38,18 +39,27 @@ class MooviCountry {
   final List<int> priceSteps;
 
   /// Numéros nationaux écrits avec un « 0 » en tête qui ne fait pas partie
-  /// du numéro international (Maroc : 06… → +212 6…). Au Gabon, le 0 fait
-  /// partie du numéro ; au Togo et au Sénégal, il n'y en a pas.
+  /// du numéro international : Maroc (06… → +212 6…) et Gabon depuis la
+  /// nouvelle numérotation (074 58 58 87 → +241 74 58 58 87). Au Togo et au
+  /// Sénégal, il n'y en a pas.
   final bool trunkZero;
+
+  /// Chiffres après l'indicatif, quand la liste de flutter_intl_phone_field
+  /// n'est plus à jour (Gabon : 8, elle en indique 9). Null : longueurs de
+  /// cette liste.
+  final int? nationalDigits;
 }
 
 const MooviCountry kTogo = MooviCountry(
     iso2: 'TG', iso3: 'TGO', name: 'Togo', dialCode: '+228',
     currency: 'XOF', mobileMoney: true, priceSteps: [500, 1000, 2000]);
 
+/// Gabon : +241 suivi de 8 chiffres ; le 0 du format national à 9 chiffres
+/// (074 58 58 87) est retiré.
 const MooviCountry kGabon = MooviCountry(
     iso2: 'GA', iso3: 'GAB', name: 'Gabon', dialCode: '+241',
-    currency: 'XAF', mobileMoney: true, priceSteps: [500, 1000, 2000]);
+    currency: 'XAF', mobileMoney: true, priceSteps: [500, 1000, 2000],
+    trunkZero: true, nationalDigits: 8);
 
 const MooviCountry kSenegal = MooviCountry(
     iso2: 'SN', iso3: 'SEN', name: 'Sénégal', dialCode: '+221',

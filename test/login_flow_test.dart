@@ -309,6 +309,32 @@ void main() {
       expect(AuthService.instance.currentUser, isNull);
     });
 
+    for (final (typed, label) in [
+      ('074585887', 'format national à 9 chiffres : 0 retiré'),
+      ('74585887', '8 chiffres'),
+    ]) {
+      testWidgets('Gabon, $label : code envoyé au +241 suivi de 8 chiffres',
+          (t) async {
+        serve({'POST /api/auth/otp/send': () => otpSent()});
+        await pumpScreen(t);
+        await t.tap(find.bySemanticsLabel(RegExp(r'^Indicatif ')));
+        await t.pumpAndSettle();
+        await t.tap(find.text('Gabon'));
+        await t.pumpAndSettle();
+        await t.enterText(find.byType(TextField).last, typed);
+        await t.tap(find.byType(Checkbox));
+        await t.pump();
+        await t.tap(find.text('Continuer'));
+        await settle(t);
+
+        expect(
+            bodies['POST /api/auth/otp/send'], {'phoneNumber': '+24174585887'});
+        final otp = t.widget<Otpverification>(find.byType(Otpverification));
+        expect((otp.countryCode, otp.phoneNumber), ('+241', '74585887'));
+        await closeScreens(t);
+      });
+    }
+
     /// API dont seuls les codes de parrainage de [valid] sont acceptés.
     http.Response verifyWithReferrals(Set<String> valid) {
       final code = bodies['POST /api/auth/otp/verify']?['referralCode'];

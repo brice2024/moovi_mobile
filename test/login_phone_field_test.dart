@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:moovi/authScreens/sign_or_login.dart';
 
 /// Champ du numéro à l'écran de connexion : longueur du pays choisi, « 0 »
-/// national marocain toléré, indicatif collé retiré.
+/// national marocain et gabonais toléré, indicatif collé retiré.
 void main() {
   Future<void> pumpLogin(WidgetTester t) async {
     await t.pumpWidget(const MaterialApp(home: Signorlogin()));
@@ -28,6 +28,39 @@ void main() {
 
     await t.enterText(phone, '06123456789');
     expect(text(t), '0612345678');
+  });
+
+  testWidgets('Gabon : 8 chiffres, 9 avec le 0 initial', (t) async {
+    await pumpLogin(t);
+    await chooseCountry(t, 'Gabon');
+    await t.enterText(phone, '74585887');
+    expect(text(t), '74585887');
+    // 9 chiffres sans 0 initial : la frappe en trop est ignorée.
+    await t.enterText(phone, '745858871');
+    expect(text(t), '74585887');
+
+    await t.enterText(phone, '');
+    await t.enterText(phone, '074585887');
+    expect(text(t), '074585887');
+
+    // Indicatif collé, avec ou sans le 0 national.
+    await t.enterText(phone, '+241 74 58 58 87');
+    expect(text(t), '74585887');
+    await t.enterText(phone, '+241 074 58 58 87');
+    expect(text(t), '074585887');
+  });
+
+  testWidgets('Gabon : numéro incomplet signalé en quittant le champ',
+      (t) async {
+    await pumpLogin(t);
+    await chooseCountry(t, 'Gabon');
+    await t.tap(phone);
+    await t.enterText(phone, '0745858');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await t.pump();
+    expect(
+        find.text('Le numéro doit comporter 8 chiffres (9 avec le 0 initial).'),
+        findsOneWidget);
   });
 
   testWidgets('champ plein : la frappe en trop est ignorée', (t) async {

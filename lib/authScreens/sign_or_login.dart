@@ -125,8 +125,10 @@ class _SignorloginState extends State<Signorlogin> {
     return null;
   }
 
-  int get _minDigits => _intlCountryOf(_country)?.minLength ?? 8;
-  int get _maxDigits => _intlCountryOf(_country)?.maxLength ?? 10;
+  int get _minDigits =>
+      _country.nationalDigits ?? _intlCountryOf(_country)?.minLength ?? 8;
+  int get _maxDigits =>
+      _country.nationalDigits ?? _intlCountryOf(_country)?.maxLength ?? 10;
 
   /// Limite de saisie du pays choisi (voir [_NationalNumberFormatter]).
   _NationalNumberFormatter get _phoneFormatter =>
