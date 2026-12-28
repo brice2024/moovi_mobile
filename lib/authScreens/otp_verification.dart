@@ -13,7 +13,8 @@ import 'sign_or_login.dart' show authErrorMessage;
 /// « Vérification du numéro » (maquettes 25-26), étape obligatoire de toute
 /// connexion ou inscription (voir `Signorlogin`) : 6 cases, validation
 /// automatique au 6e chiffre, lien « Renvoyer le code » bloqué pendant le
-/// délai imposé par l'API.
+/// délai imposé par l'API. Code reçu sur WhatsApp (choix de l'écran de
+/// connexion) : « Recevoir plutôt le code par SMS » en second choix.
 ///
 /// Après une vérification réussie, la session est ouverte : l'AuthWrapper
 /// (première page) affiche « Numéro de téléphone vérifié » (maquette 27),
@@ -22,8 +23,8 @@ import 'sign_or_login.dart' show authErrorMessage;
 ///
 /// Code de parrainage refusé (`INVALID_REFERRAL_CODE`) : l'utilisateur le
 /// corrige sur cet écran ou continue sans code de parrainage ; la
-/// vérification repart avec le même code SMS, encore valable (pas de nouvel
-/// SMS ni d'attente du délai de renvoi).
+/// vérification repart avec le même code, encore valable (pas de nouveau
+/// code ni d'attente du délai de renvoi).
 class Otpverification extends StatefulWidget {
   /// Numéro national (sans indicatif).
   final String phoneNumber;
@@ -134,15 +135,26 @@ class _OtpverificationState extends State<Otpverification> {
     return '$m:$s';
   }
 
-  /// Demande un nouveau code SMS. [force] : sans attendre la fin du compte à
-  /// rebours (le délai reste imposé par l'API, `OTP_COOLDOWN`).
-  Future<void> _resendCode({bool force = false, String? sentMessage}) async {
-    if (!force && (!_canResend || _resending || _verifying)) return;
+  /// « sur WhatsApp » ou « par SMS », selon le canal du dernier code.
+  static String get _via => AuthService.instance.otpChannel == 'whatsapp'
+      ? 'sur WhatsApp'
+      : 'par SMS';
+
+  /// Demande un nouveau code, par le canal du code en cours (WhatsApp, ou SMS
+  /// après « Recevoir plutôt le code par SMS »). [force] : sans attendre la fin du compte à
+  /// rebours (le délai reste imposé par l'API, `OTP_COOLDOWN`). [expired] :
+  /// l'ancien code n'était plus valable. [toSms] : « Recevoir plutôt le code
+  /// par SMS » (nouveau code par SMS, sans attendre le délai de renvoi).
+  Future<void> _resendCode(
+      {bool force = false, bool expired = false, bool toSms = false}) async {
+    if (!force && !toSms && (!_canResend || _resending || _verifying)) return;
     if (_resending) return;
     setState(() => _resending = true);
     try {
-      await AuthService.instance
-          .sendOTP(widget.countryCode + widget.phoneNumber);
+      await AuthService.instance.sendOTP(
+        widget.countryCode + widget.phoneNumber,
+        channel: toSms ? 'sms' : AuthService.instance.otpChannel,
+      );
     } catch (e) {
       if (!mounted) return;
       setState(() => _resending = false);
@@ -165,8 +177,10 @@ class _OtpverificationState extends State<Otpverification> {
     _startTimer(AuthService.instance.resendCooldownSeconds);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-          content:
-              Text(sentMessage ?? 'Un nouveau code vous a été envoyé par SMS')),
+          content: Text(expired
+              ? "Votre code n'est plus valable : un nouveau code vous a été "
+                  'envoyé $_via.'
+              : 'Un nouveau code vous a été envoyé $_via.')),
     );
   }
 
@@ -284,10 +298,10 @@ class _OtpverificationState extends State<Otpverification> {
   }
 
   /// Code de parrainage refusé (422 `INVALID_REFERRAL_CODE`) : le compte
-  /// n'est pas créé et l'API annule la vérification, le code SMS reste donc
+  /// n'est pas créé et l'API annule la vérification, le code reçu reste donc
   /// valable. L'utilisateur corrige le code de parrainage ici même ou
-  /// continue sans ; la vérification repart avec le même code SMS (ni
-  /// nouvel SMS, ni attente du délai de renvoi), tant que le code corrigé
+  /// continue sans ; la vérification repart avec le même code (ni
+  /// nouveau code, ni attente du délai de renvoi), tant que le code corrigé
   /// est refusé.
   Future<void> _onInvalidReferral(ApiException e, String code) async {
     var refusal = e;
@@ -318,15 +332,11 @@ class _OtpverificationState extends State<Otpverification> {
       }
       if (error is ApiException &&
           const {'OTP_EXPIRED', 'OTP_MAX_ATTEMPTS'}.contains(error.code)) {
-        // Code SMS plus valable : un nouveau code est envoyé (la prochaine
+        // Code plus valable : un nouveau code est envoyé (la prochaine
         // vérification garde le code de parrainage choisi).
         setState(() => _verifying = false);
         _clearCode();
-        await _resendCode(
-          force: true,
-          sentMessage: 'Votre code n\'est plus valable : un nouveau code vous '
-              'a été envoyé par SMS.',
-        );
+        await _resendCode(force: true, expired: true);
         return;
       }
       _showError(error);
@@ -436,6 +446,36 @@ class _OtpverificationState extends State<Otpverification> {
     );
   }
 
+  /// Code parti sur WhatsApp : « Recevoir plutôt le code par SMS », tout de
+  /// suite (un nouveau code arrive par SMS, sans attendre le délai de
+  /// renvoi).
+  Widget _smsFallbackButton() {
+    if (_verifying || !AuthService.instance.canSwitchOtpToSms) {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: OutlinedButton.icon(
+        key: const ValueKey('otp-sms-fallback'),
+        onPressed: _resending ? null : () => _resendCode(toSms: true),
+        icon: const Icon(Icons.sms_outlined, size: 20),
+        label: const Text('Recevoir plutôt le code par SMS'),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: MooviColors2.action,
+          side: const BorderSide(color: MooviColors2.action, width: 1.2),
+          minimumSize: const Size.fromHeight(48),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          textStyle: const TextStyle(
+            fontFamily: MooviText.family,
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final anyFocused = _focusNodes.any((f) => f.hasFocus);
@@ -465,7 +505,8 @@ class _OtpverificationState extends State<Otpverification> {
                     children: [
                       Text(
                         'Saisissez le code de vérification à $_codeLength '
-                        'chiffres envoyé par SMS à votre numéro de téléphone',
+                        'chiffres envoyé $_via à votre numéro de téléphone',
+                        key: const ValueKey('otp-sent-via'),
                         style: MooviText.body.copyWith(
                           color: MooviColors2.action,
                           fontSize: 20,
@@ -509,6 +550,7 @@ class _OtpverificationState extends State<Otpverification> {
                       ),
                       const SizedBox(height: 18),
                       _resendLink(),
+                      _smsFallbackButton(),
                     ],
                   ),
                 ),
@@ -562,7 +604,7 @@ class _ReferralFixDialogState extends State<_ReferralFixDialog> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text('${widget.message}\n\nCorrigez le code, ou créez votre compte '
-              'sans code de parrainage. Le code reçu par SMS reste valable.'),
+              'sans code de parrainage. Le code reçu reste valable.'),
           const SizedBox(height: 14),
           TextField(
             key: const ValueKey('referral-fix-field'),

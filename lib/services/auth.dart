@@ -10,7 +10,7 @@ import 'push_service.dart';
 import 'session.dart';
 
 /// Authentification via l'API Moovi : numéro de téléphone + code OTP
-/// reçu par SMS, toujours exigé, puis jetons JWT (accès + rafraîchissement).
+/// reçu sur WhatsApp ou par SMS, toujours exigé, puis jetons JWT (accès + rafraîchissement).
 class AuthService {
   AuthService._() {
     ApiClient.instance.onSessionExpired = () {
@@ -36,6 +36,18 @@ class AuthService {
   /// renvoyé par l'API au dernier envoi, jamais moins de
   /// [minResendCooldownSeconds].
   int resendCooldownSeconds = minResendCooldownSeconds;
+
+  /// Canal du dernier code envoyé : `whatsapp` ou `sms` (API : `channel`).
+  String otpChannel = 'sms';
+
+  /// Canaux proposés par l'API, dans l'ordre de préférence (`channels`) :
+  /// `['whatsapp', 'sms']` quand WhatsApp est configuré.
+  List<String> otpChannels = const ['sms'];
+
+  /// Le dernier code est parti sur WhatsApp et l'utilisateur peut demander à
+  /// le recevoir par SMS (« Recevoir plutôt le code par SMS »).
+  bool get canSwitchOtpToSms =>
+      otpChannel == 'whatsapp' && otpChannels.contains('sms');
 
   /// Vrai quand la session vient d'une connexion lancée depuis les écrans
   /// d'authentification ([verifyOTPOrThrow]) et non d'une restauration
@@ -102,15 +114,49 @@ class AuthService {
   /// Met à jour l'utilisateur courant à partir d'une réponse de l'API.
   AppUser updateUserFromJson(Map<String, dynamic> json) => _setUser(json);
 
-  /// Demande l'envoi d'un code OTP par SMS (agrégateur Infobip côté API).
-  Future<void> sendOTP(String phoneNumber) async {
+  /// Demande l'envoi d'un code OTP (Infobip côté API). [channel] (`whatsapp`
+  /// ou `sms`) : canal voulu, WhatsApp par défaut ; l'API envoie par SMS si
+  /// WhatsApp n'est pas configuré ou refuse le message. `sms` pour un code
+  /// parti sur WhatsApp et encore valable : un nouveau code arrive par SMS
+  /// sans attendre le délai de renvoi. Sans `channel` (anciennes versions),
+  /// l'API envoie toujours par SMS.
+  Future<void> sendOTP(String phoneNumber,
+      {String channel = 'whatsapp'}) async {
     _pendingPhone = phoneNumber;
-    final data = await ApiClient.instance.request('POST', '/api/auth/otp/send',
-        authenticated: false, body: {'phoneNumber': phoneNumber});
+    final data = await ApiClient.instance
+        .request('POST', '/api/auth/otp/send', authenticated: false, body: {
+      'phoneNumber': phoneNumber,
+      'channel': channel,
+    });
     lastDebugOtp = data['debugOtp']?.toString();
     final fromApi = asNum(data['resendCooldownSeconds'])?.toInt() ?? 0;
     resendCooldownSeconds =
         fromApi > minResendCooldownSeconds ? fromApi : minResendCooldownSeconds;
+    otpChannel = data['channel'] == 'whatsapp' ? 'whatsapp' : 'sms';
+    otpChannels = _channelsFrom(data['channels']);
+  }
+
+  /// Canaux proposés par l'API (`GET /api/auth/config`, `otpChannels`) pour
+  /// l'écran de connexion : `['whatsapp', 'sms']` quand WhatsApp est
+  /// configuré. API ancienne ou injoignable : SMS seulement.
+  Future<List<String>> loadOtpChannels() async {
+    try {
+      final data = await ApiClient.instance
+          .request('GET', '/api/auth/config', authenticated: false);
+      otpChannels = _channelsFrom(data['otpChannels']);
+    } catch (_) {
+      otpChannels = const ['sms'];
+    }
+    return otpChannels;
+  }
+
+  static List<String> _channelsFrom(Object? raw) {
+    final channels = [
+      if (raw is List)
+        for (final c in raw)
+          if (c == 'whatsapp' || c == 'sms') c as String
+    ];
+    return channels.contains('sms') ? channels : const ['sms'];
   }
 
   /// Vérifie le code OTP. Lève une [ApiException] avec le message de l'API

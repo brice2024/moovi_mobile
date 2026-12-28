@@ -27,11 +27,14 @@ String authErrorMessage(Object error) {
 }
 
 /// Écran de connexion / inscription (maquette 24) : indicatif + numéro,
-/// acceptation des conditions, « Continuer ». Le lien « Créer un compte »
-/// passe en mode inscription (prénom obligatoire, nom facultatif).
+/// acceptation des conditions, puis choix du canal du code. Le lien « Créer
+/// un compte » passe en mode inscription (prénom obligatoire, nom
+/// facultatif).
 ///
-/// « Continuer » envoie un code SMS (`POST /api/auth/otp/send`) puis ouvre
-/// l'écran du code : le code est exigé pour toute connexion et inscription.
+/// « Recevoir le code par WhatsApp » (bouton principal, quand l'API propose
+/// WhatsApp : `GET /api/auth/config`) ou « Recevoir le code par SMS » envoie
+/// un code (`POST /api/auth/otp/send`) puis ouvre l'écran du code : le code
+/// est exigé pour toute connexion et inscription.
 class Signorlogin extends StatefulWidget {
   const Signorlogin({super.key});
 
@@ -60,6 +63,9 @@ class _SignorloginState extends State<Signorlogin> {
   bool _acceptedTerms = false;
   bool _sending = false;
 
+  /// Canal du code en cours d'envoi (`whatsapp` ou `sms`).
+  String? _sendingChannel;
+
   @override
   void initState() {
     super.initState();
@@ -68,7 +74,17 @@ class _SignorloginState extends State<Signorlogin> {
       if (mounted) setState(() {});
     });
     _prefillInviteCode();
+    _loadOtpChannels();
   }
+
+  /// Bouton « Recevoir le code par WhatsApp » seulement si l'API le propose.
+  Future<void> _loadOtpChannels() async {
+    await AuthService.instance.loadOtpChannels();
+    if (mounted) setState(() {});
+  }
+
+  bool get _whatsappOffered =>
+      AuthService.instance.otpChannels.contains('whatsapp');
 
   /// Application installée depuis un lien d'invitation (Google Play) et
   /// jamais connectée depuis : inscription proposée d'office, avec le code
@@ -193,7 +209,10 @@ class _SignorloginState extends State<Signorlogin> {
     });
   }
 
-  Future<void> _onContinue() async {
+  /// Envoie le code par [channel] (`whatsapp` ou `sms`) puis ouvre l'écran
+  /// du code. WhatsApp refusé par l'API (numéro sans WhatsApp…) : le code
+  /// part par SMS et l'écran du code l'indique.
+  Future<void> _sendCode(String channel) async {
     if (_sending || !_canSubmit) return;
     FocusScope.of(context).unfocus();
 
@@ -205,10 +224,13 @@ class _SignorloginState extends State<Signorlogin> {
         _signUp ? _referralController.text.trim().toUpperCase() : '';
     final referralCode = referral.isEmpty ? null : referral;
 
-    setState(() => _sending = true);
+    setState(() {
+      _sending = true;
+      _sendingChannel = channel;
+    });
     try {
       // Envoi d'un code de vérification (POST /api/auth/otp/send).
-      await AuthService.instance.sendOTP(fullNumber);
+      await AuthService.instance.sendOTP(fullNumber, channel: channel);
     } catch (e) {
       // Message de l'API (numéro invalide, trop de demandes, délai…) ou du
       // réseau : rien d'autre n'est envoyé.
@@ -237,7 +259,7 @@ class _SignorloginState extends State<Signorlogin> {
     );
   }
 
-  /// Échec de l'envoi du code SMS (numéro invalide, trop de demandes,
+  /// Échec de l'envoi du code (numéro invalide, trop de demandes,
   /// réseau…) : message dans un bandeau, l'écran du code ne s'ouvre pas.
   void _showError(Object error) {
     if (!mounted) return;
@@ -351,7 +373,8 @@ class _SignorloginState extends State<Signorlogin> {
               style: _fieldText,
               decoration: _boxDecoration('Numéro de téléphone'),
               onChanged: (_) => setState(() {}),
-              onSubmitted: (_) => _onContinue(),
+              onSubmitted: (_) =>
+                  _sendCode(_whatsappOffered ? 'whatsapp' : 'sms'),
             ),
           ),
         ],
@@ -416,6 +439,64 @@ class _SignorloginState extends State<Signorlogin> {
           ),
         ],
       ),
+    );
+  }
+
+  /// « Recevoir le code par WhatsApp » en premier (quand l'API le propose),
+  /// « Recevoir le code par SMS » en second choix.
+  Widget _channelButtons() {
+    VoidCallback? send(String channel) =>
+        _canSubmit ? () => _sendCode(channel) : null;
+    bool loading(String channel) => _sending && _sendingChannel == channel;
+    const smsLabel = 'Recevoir le code par SMS';
+    if (!_whatsappOffered) {
+      return MooviPrimaryButton(
+        key: const ValueKey('otp-channel-sms'),
+        label: smsLabel,
+        loading: loading('sms'),
+        onPressed: send('sms'),
+      );
+    }
+    final smsTap = send('sms');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        MooviPrimaryButton(
+          key: const ValueKey('otp-channel-whatsapp'),
+          label: 'Recevoir le code par WhatsApp',
+          loading: loading('whatsapp'),
+          onPressed: send('whatsapp'),
+        ),
+        const SizedBox(height: 10),
+        SizedBox(
+          height: 52,
+          child: OutlinedButton.icon(
+            key: const ValueKey('otp-channel-sms'),
+            onPressed: smsTap == null ? null : (_sending ? () {} : smsTap),
+            icon: loading('sms')
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2.2),
+                  )
+                : const Icon(Icons.sms_outlined, size: 20),
+            label: const Text(smsLabel),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: MooviColors2.action,
+              disabledForegroundColor: MooviColors2.textGrey,
+              side: BorderSide(
+                color:
+                    smsTap == null ? MooviColors2.border : MooviColors2.action,
+                width: 1.2,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(MooviShape.radiusSmall),
+              ),
+              textStyle: MooviText.button.copyWith(fontWeight: FontWeight.w600),
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -499,11 +580,7 @@ class _SignorloginState extends State<Signorlogin> {
                         const SizedBox(height: 18),
                         _termsRow(),
                         const SizedBox(height: 14),
-                        MooviPrimaryButton(
-                          label: _signUp ? 'Créer mon compte' : 'Continuer',
-                          loading: _sending,
-                          onPressed: _canSubmit ? _onContinue : null,
-                        ),
+                        _channelButtons(),
                         const SizedBox(height: 6),
                         _modeSwitch(),
                         const Spacer(flex: 4),

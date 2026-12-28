@@ -57,11 +57,14 @@ void main() {
         },
       });
 
-  http.Response otpSent() => success({
+  http.Response otpSent(
+          {String channel = 'sms', List<String> channels = const ['sms']}) =>
+      success({
         'phoneNumber': phone,
         'expiresInSeconds': 300,
         'resendCooldownSeconds': 30,
-        'channel': 'sms',
+        'channel': channel,
+        'channels': channels,
       });
 
   // API simulée : une réponse par « MÉTHODE /chemin », 404 sinon.
@@ -88,7 +91,10 @@ void main() {
     calls = [];
     bodies = {};
     headers = {};
-    AuthService.instance.consumeFreshLogin();
+    AuthService.instance
+      ..consumeFreshLogin()
+      ..otpChannel = 'sms'
+      ..otpChannels = const ['sms'];
     AppSession.instance.setUser(null);
     // Installation sans lien d'invitation (sauf mention contraire).
     InstallReferrer.instance
@@ -232,8 +238,18 @@ void main() {
       }
     }
 
+    const config = 'GET /api/auth/config';
+    final whatsappButton = find.byKey(const ValueKey('otp-channel-whatsapp'));
+    final smsButton = find.byKey(const ValueKey('otp-channel-sms'));
+
+    /// API qui propose WhatsApp (`GET /api/auth/config`).
+    http.Response whatsappOffered() => success({
+          'otpLength': 6,
+          'otpChannels': ['whatsapp', 'sms']
+        });
+
     Future<void> fillAndContinue(WidgetTester t,
-        {String button = 'Continuer'}) async {
+        {String button = 'Recevoir le code par SMS'}) async {
       await t.enterText(find.byType(TextField).last, '612345678');
       await t.tap(find.byType(Checkbox));
       await t.pump();
@@ -257,15 +273,19 @@ void main() {
       await t.pump();
     }
 
-    testWidgets('Continuer : code SMS puis écran du code, rien d\'autre',
-        (t) async {
+    testWidgets(
+        'WhatsApp non proposé : « Recevoir le code par SMS » seul, puis '
+        'écran du code', (t) async {
       serve({'POST /api/auth/otp/send': () => otpSent()});
       await pumpScreen(t);
+      expect(whatsappButton, findsNothing);
+      expect(smsButton, findsOneWidget);
       await fillAndContinue(t);
 
-      // Ni /api/auth/config ni /api/auth/phone-login : le code est exigé.
-      expect(calls, ['POST /api/auth/otp/send']);
-      expect(bodies['POST /api/auth/otp/send'], {'phoneNumber': phone});
+      // Pas de /api/auth/phone-login : le code est exigé.
+      expect(calls, [config, 'POST /api/auth/otp/send']);
+      expect(bodies['POST /api/auth/otp/send'],
+          {'phoneNumber': phone, 'channel': 'sms'});
       expect(find.byType(Otpverification), findsOneWidget);
       expect(AuthService.instance.currentUser, isNull);
       expect(ApiClient.instance.accessToken, isNull);
@@ -283,7 +303,7 @@ void main() {
       await pumpScreen(t);
       await fillAndContinue(t);
 
-      expect(calls, ['POST /api/auth/otp/send']);
+      expect(calls, [config, 'POST /api/auth/otp/send']);
       expect(find.text(networkMessage), findsOneWidget);
       expect(find.byType(Otpverification), findsNothing);
       expect(AuthService.instance.currentUser, isNull);
@@ -315,9 +335,9 @@ void main() {
       await t.enterText(fields.at(0), 'Awa');
       await t.enterText(fields.at(1), 'Mba');
       await t.enterText(fields.at(2), 'bad123');
-      await fillAndContinue(t, button: 'Créer mon compte');
+      await fillAndContinue(t);
 
-      expect(calls, ['POST /api/auth/otp/send']);
+      expect(calls, [config, 'POST /api/auth/otp/send']);
       final otp = t.widget<Otpverification>(find.byType(Otpverification));
       expect(otp.firstName, 'Awa');
       expect(otp.lastName, 'Mba');
@@ -345,6 +365,7 @@ void main() {
 
       // Même code SMS, aucun nouvel envoi ; session ouverte.
       expect(calls, [
+        config,
         'POST /api/auth/otp/send',
         'POST /api/auth/otp/verify',
         'POST /api/auth/otp/verify',
@@ -377,7 +398,7 @@ void main() {
       final fields = find.byType(TextField);
       await t.enterText(fields.at(0), 'Awa');
       await t.enterText(fields.at(2), 'BAD123');
-      await fillAndContinue(t, button: 'Créer mon compte');
+      await fillAndContinue(t);
       await enterSmsCode(t);
 
       await t.enterText(referralFix, 'still1');
@@ -415,11 +436,11 @@ void main() {
       });
       await pumpScreen(t);
 
-      expect(find.text('Créer mon compte'), findsOneWidget);
+      expect(find.text('Créer un compte'), findsOneWidget);
       final fields = find.byType(TextField);
       expect(t.widget<TextField>(fields.at(2)).controller!.text, 'PAUL1234');
       await t.enterText(fields.at(0), 'Awa');
-      await fillAndContinue(t, button: 'Créer mon compte');
+      await fillAndContinue(t);
       await enterSmsCode(t);
 
       expect(bodies['POST /api/auth/otp/verify'], {
@@ -444,9 +465,9 @@ void main() {
           () async => 'utm_source=moovi_invite&utm_content=PAUL1234';
       serve({});
       await pumpScreen(t);
-      expect(find.text('Continuer'), findsOneWidget);
-      expect(find.text('Créer mon compte'), findsNothing);
-      expect(calls, isEmpty);
+      expect(find.text('Entrez votre numéro'), findsOneWidget);
+      expect(find.text('Créer un compte'), findsNothing);
+      expect(calls, [config]);
     });
 
     testWidgets(
@@ -462,7 +483,7 @@ void main() {
       await t.pumpAndSettle();
       referrer.complete('utm_source=moovi_invite&utm_content=PAUL1234');
       await t.pumpAndSettle();
-      expect(find.text('Continuer'), findsOneWidget);
+      expect(find.text('Entrez votre numéro'), findsOneWidget);
     });
 
     testWidgets(
@@ -481,6 +502,107 @@ void main() {
       expect(find.text('Numéro de téléphone vérifié'), findsOneWidget);
       expect(find.byType(Signorlogin), findsNothing);
       expect(find.byType(Otpverification), findsNothing);
+      await closeScreens(t);
+    });
+
+    String sentVia(WidgetTester t) =>
+        t.widget<Text>(find.byKey(const ValueKey('otp-sent-via'))).data!;
+
+    final smsFallback = find.byKey(const ValueKey('otp-sms-fallback'));
+
+    /// 1er envoi sur WhatsApp ; « channel: sms » : code par SMS.
+    http.Response sendByChannel() =>
+        bodies['POST /api/auth/otp/send']?['channel'] == 'sms'
+            ? otpSent(channels: ['whatsapp', 'sms'])
+            : otpSent(channel: 'whatsapp', channels: ['whatsapp', 'sms']);
+
+    testWidgets(
+        'WhatsApp proposé : deux choix, WhatsApp en premier ; code reçu '
+        'sur WhatsApp puis « Recevoir plutôt le code par SMS »', (t) async {
+      serve(
+          {config: whatsappOffered, 'POST /api/auth/otp/send': sendByChannel});
+      await pumpScreen(t);
+      expect(find.text('Recevoir le code par WhatsApp'), findsOneWidget);
+      expect(find.text('Recevoir le code par SMS'), findsOneWidget);
+      expect(t.getTopLeft(whatsappButton).dy,
+          lessThan(t.getTopLeft(smsButton).dy));
+
+      await fillAndContinue(t, button: 'Recevoir le code par WhatsApp');
+      expect(bodies['POST /api/auth/otp/send'],
+          {'phoneNumber': phone, 'channel': 'whatsapp'});
+      expect(find.byType(Otpverification), findsOneWidget);
+      expect(sentVia(t), contains('sur WhatsApp'));
+      expect(find.text('Recevoir plutôt le code par SMS'), findsOneWidget);
+
+      await t.ensureVisible(smsFallback);
+      await t.tap(smsFallback);
+      await settle(t);
+
+      expect(calls,
+          [config, 'POST /api/auth/otp/send', 'POST /api/auth/otp/send']);
+      expect(bodies['POST /api/auth/otp/send'],
+          {'phoneNumber': phone, 'channel': 'sms'});
+      expect(sentVia(t), contains('par SMS'));
+      expect(smsFallback, findsNothing);
+      expect(find.text('Un nouveau code vous a été envoyé par SMS.'),
+          findsOneWidget);
+      await closeScreens(t);
+    });
+
+    testWidgets(
+        'WhatsApp proposé : « Recevoir le code par SMS » envoie le code par '
+        'SMS', (t) async {
+      serve(
+          {config: whatsappOffered, 'POST /api/auth/otp/send': sendByChannel});
+      await pumpScreen(t);
+      await fillAndContinue(t);
+
+      expect(calls, [config, 'POST /api/auth/otp/send']);
+      expect(bodies['POST /api/auth/otp/send'],
+          {'phoneNumber': phone, 'channel': 'sms'});
+      expect(find.byType(Otpverification), findsOneWidget);
+      expect(sentVia(t), contains('par SMS'));
+      expect(smsFallback, findsNothing);
+      await closeScreens(t);
+    });
+
+    testWidgets(
+        'WhatsApp choisi mais refusé par l\'API : code par SMS, indiqué '
+        'sur l\'écran du code', (t) async {
+      serve({
+        config: whatsappOffered,
+        'POST /api/auth/otp/send': () => otpSent(channels: ['whatsapp', 'sms']),
+      });
+      await pumpScreen(t);
+      await fillAndContinue(t, button: 'Recevoir le code par WhatsApp');
+
+      expect(bodies['POST /api/auth/otp/send']!['channel'], 'whatsapp');
+      expect(sentVia(t), contains('par SMS'));
+      expect(smsFallback, findsNothing);
+      await closeScreens(t);
+    });
+
+    testWidgets(
+        'passage au SMS refusé : le code WhatsApp reste, message affiché',
+        (t) async {
+      serve({
+        config: whatsappOffered,
+        'POST /api/auth/otp/send': () =>
+            bodies['POST /api/auth/otp/send']?['channel'] == 'sms'
+                ? apiError(502, 'OTP_DELIVERY_FAILED',
+                    "Impossible d'envoyer le code pour le moment.")
+                : otpSent(channel: 'whatsapp', channels: ['whatsapp', 'sms']),
+      });
+      await pumpScreen(t);
+      await fillAndContinue(t, button: 'Recevoir le code par WhatsApp');
+
+      await t.ensureVisible(smsFallback);
+      await t.tap(smsFallback);
+      await settle(t);
+
+      expect(sentVia(t), contains('sur WhatsApp'));
+      expect(smsFallback, findsOneWidget);
+      expect(find.byType(SnackBar), findsOneWidget);
       await closeScreens(t);
     });
   });
