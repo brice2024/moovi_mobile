@@ -324,11 +324,11 @@ void main() {
         await t.enterText(find.byType(TextField).last, typed);
         await t.tap(find.byType(Checkbox));
         await t.pump();
-        await t.tap(find.text('Continuer'));
+        await t.tap(find.text('Recevoir le code par SMS'));
         await settle(t);
 
-        expect(
-            bodies['POST /api/auth/otp/send'], {'phoneNumber': '+24174585887'});
+        expect(bodies['POST /api/auth/otp/send'],
+            {'phoneNumber': '+24174585887', 'channel': 'sms'});
         final otp = t.widget<Otpverification>(find.byType(Otpverification));
         expect((otp.countryCode, otp.phoneNumber), ('+241', '74585887'));
         await closeScreens(t);
@@ -346,10 +346,10 @@ void main() {
       await t.enterText(find.byType(TextField).last, '07458587');
       await t.tap(find.byType(Checkbox));
       await t.pump();
-      await t.tap(find.text('Continuer'));
+      await t.tap(find.text('Recevoir le code par SMS'));
       await settle(t);
 
-      expect(calls, isEmpty);
+      expect(calls, [config]);
       expect(find.byType(Otpverification), findsNothing);
     });
 
