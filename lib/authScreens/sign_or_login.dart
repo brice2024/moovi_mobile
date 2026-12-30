@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../services/api_client.dart';
 import '../services/auth.dart';
+import '../services/country_detection.dart';
 import '../services/install_referrer.dart';
 import 'otp_verification.dart';
 
@@ -38,6 +39,11 @@ String authErrorMessage(Object error) {
 class Signorlogin extends StatefulWidget {
   const Signorlogin({super.key});
 
+  /// Devine le pays de l'utilisateur pour présélectionner l'indicatif
+  /// (remplacé dans les tests).
+  @visibleForTesting
+  static Future<MooviCountry?> Function() detectCountry = detectUserCountry;
+
   @override
   State<Signorlogin> createState() => _SignorloginState();
 }
@@ -54,8 +60,12 @@ class _SignorloginState extends State<Signorlogin> {
   late final TapGestureRecognizer _privacyTap = TapGestureRecognizer()
     ..onTap = () => _openLink(_privacyUrl);
 
-  /// Pays sélectionné (par défaut [kDefaultCountry]).
+  /// Pays sélectionné : pays deviné ([Signorlogin.detectCountry]), sinon
+  /// [kDefaultCountry] (Gabon).
   MooviCountry _country = kDefaultCountry;
+
+  /// L'utilisateur a choisi le pays lui-même : la détection n'y touche plus.
+  bool _countryChosen = false;
   bool _signUp = false;
 
   /// L'utilisateur a choisi lui-même entre connexion et inscription.
@@ -74,6 +84,7 @@ class _SignorloginState extends State<Signorlogin> {
       if (mounted) setState(() {});
     });
     _prefillInviteCode();
+    _presetCountry();
     _loadOtpChannels();
   }
 
@@ -172,6 +183,21 @@ class _SignorloginState extends State<Signorlogin> {
     return 'Le numéro doit comporter $expected$withZero.';
   }
 
+  /// Présélectionne le pays deviné, sauf si l'utilisateur a déjà choisi un
+  /// pays ou commencé à saisir son numéro.
+  Future<void> _presetCountry() async {
+    MooviCountry? detected;
+    try {
+      detected = await Signorlogin.detectCountry();
+    } catch (_) {
+      return;
+    }
+    final country = detected;
+    if (!mounted || country == null || _countryChosen) return;
+    if (_phoneController.text.isNotEmpty) return;
+    setState(() => _country = country);
+  }
+
   Future<void> _pickCountry() async {
     if (_sending) return;
     final picked = await showModalBottomSheet<MooviCountry>(
@@ -184,6 +210,7 @@ class _SignorloginState extends State<Signorlogin> {
     );
     if (picked == null || !mounted) return;
     setState(() {
+      _countryChosen = true;
       _country = picked;
       // Un numéro déjà saisi est ramené à la longueur du nouveau pays.
       _phoneController.value = _phoneFormatter.formatEditUpdate(

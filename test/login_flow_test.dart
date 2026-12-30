@@ -14,6 +14,7 @@ import 'package:moovi/services/api_client.dart';
 import 'package:moovi/services/auth.dart';
 import 'package:moovi/services/install_referrer.dart';
 import 'package:moovi/services/session.dart';
+import 'package:moovi/theme/moovi_countries.dart';
 
 /// Connexion et inscription par code SMS, toujours exigé : « Continuer »
 /// envoie le code (`POST /api/auth/otp/send`) puis ouvre l'écran du code,
@@ -96,6 +97,8 @@ void main() {
       ..otpChannel = 'sms'
       ..otpChannels = const ['sms'];
     AppSession.instance.setUser(null);
+    // Numéros de test marocains : pays deviné à l'écran de connexion.
+    Signorlogin.detectCountry = () async => kMaroc;
     // Installation sans lien d'invitation (sauf mention contraire).
     InstallReferrer.instance
       ..readReferrer = (() async => null)

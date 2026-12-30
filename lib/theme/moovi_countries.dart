@@ -1,3 +1,5 @@
+import 'dart:ui' show Locale;
+
 import '../services/session.dart';
 
 /// Pays où Moovi est ouvert, avec leur indicatif et leur monnaie.
@@ -52,7 +54,8 @@ class MooviCountry {
 
   /// Le « 0 » initial n'est accepté qu'avec le format national complet : le
   /// numéro international ne commence jamais par 0 (Gabon : « 07458587 »,
-  /// chiffre oublié ou ancien numéro à 8 chiffres, est refusé).
+  /// chiffre oublié ou ancien numéro à 8 chiffres, est refusé ; Maroc :
+  /// « 074676741 », souvent un numéro gabonais saisi avec +212).
   final bool strictTrunkZero;
 }
 
@@ -75,12 +78,14 @@ const MooviCountry kSenegal = MooviCountry(
 const MooviCountry kMaroc = MooviCountry(
     iso2: 'MA', iso3: 'MAR', name: 'Maroc', dialCode: '+212',
     currency: 'MAD', mobileMoney: false, priceSteps: [2, 5, 10],
-    trunkZero: true);
+    trunkZero: true, strictTrunkZero: true);
 
 const List<MooviCountry> kMooviCountries = [kTogo, kGabon, kSenegal, kMaroc];
 
-/// Pays proposé par défaut à l'écran de connexion.
-const MooviCountry kDefaultCountry = kMaroc;
+/// Pays par défaut : indicatif proposé à l'écran de connexion quand le pays
+/// de l'utilisateur n'est pas deviné, monnaie et carte à défaut d'autre
+/// indice.
+const MooviCountry kDefaultCountry = kGabon;
 
 /// Pays d'un numéro au format international (null si non pris en charge).
 MooviCountry? countryForPhone(String? phone) {
@@ -98,6 +103,38 @@ MooviCountry? countryForCode(String? code) {
   final c = code.toUpperCase();
   for (final country in kMooviCountries) {
     if (country.iso2 == c || country.iso3 == c) return country;
+  }
+  return null;
+}
+
+/// Zones approximatives (rectangles) des pays Moovi : latitude min et max,
+/// longitude min et max. Elles débordent un peu sur les pays voisins, ce qui
+/// suffit pour présélectionner un indicatif que l'utilisateur peut changer.
+const Map<String, List<double>> _countryBoxes = {
+  'GA': [-3.98, 2.33, 8.65, 14.55],
+  'TG': [6.10, 11.14, -0.15, 1.81],
+  'SN': [12.30, 16.70, -17.55, -11.35],
+  'MA': [27.00, 35.95, -13.30, -0.99],
+};
+
+/// Pays Moovi d'une position GPS, null hors des pays desservis.
+MooviCountry? countryForPosition(double latitude, double longitude) {
+  for (final entry in _countryBoxes.entries) {
+    final b = entry.value;
+    if (latitude >= b[0] && latitude <= b[1] &&
+        longitude >= b[2] && longitude <= b[3]) {
+      return countryForCode(entry.key);
+    }
+  }
+  return null;
+}
+
+/// Premier pays Moovi parmi les régions réglées dans le téléphone (ex.
+/// fr_SN), null si aucune n'est desservie.
+MooviCountry? countryForLocales(Iterable<Locale> locales) {
+  for (final locale in locales) {
+    final country = countryForCode(locale.countryCode);
+    if (country != null) return country;
   }
   return null;
 }

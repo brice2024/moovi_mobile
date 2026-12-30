@@ -1,11 +1,18 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:moovi/authScreens/sign_or_login.dart';
+import 'dart:async';
 
-/// Champ du numéro à l'écran de connexion : longueur du pays choisi, « 0 »
-/// national marocain et gabonais toléré, indicatif collé retiré.
+import 'package:moovi/authScreens/sign_or_login.dart';
+import 'package:moovi/theme/moovi_countries.dart';
+
+/// Champ du numéro à l'écran de connexion : pays présélectionné (deviné,
+/// sinon Gabon), longueur du pays choisi, « 0 » national marocain et
+/// gabonais toléré, indicatif collé retiré.
 void main() {
+  // Pays non deviné (sauf mention contraire) : Gabon.
+  setUp(() => Signorlogin.detectCountry = () async => null);
+
   Future<void> pumpLogin(WidgetTester t) async {
     await t.pumpWidget(const MaterialApp(home: Signorlogin()));
     await t.pumpAndSettle();
@@ -21,8 +28,45 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  Finder dialCode(String code) =>
+      find.bySemanticsLabel('Indicatif $code, changer de pays');
+
+  testWidgets('pays non deviné : Gabon proposé par défaut', (t) async {
+    await pumpLogin(t);
+    expect(dialCode('+241'), findsOneWidget);
+  });
+
+  testWidgets('pays deviné : présélectionné', (t) async {
+    Signorlogin.detectCountry = () async => kSenegal;
+    await pumpLogin(t);
+    expect(dialCode('+221'), findsOneWidget);
+  });
+
+  testWidgets('pays deviné trop tard : le choix ou la saisie restent',
+      (t) async {
+    final pending = Completer<MooviCountry?>();
+    Signorlogin.detectCountry = () => pending.future;
+    await pumpLogin(t);
+    await t.enterText(phone, '74585887');
+    pending.complete(kTogo);
+    await t.pumpAndSettle();
+    expect(dialCode('+241'), findsOneWidget);
+    expect(text(t), '74585887');
+
+    // Pays choisi à la main avant la détection : conservé.
+    await t.pumpWidget(const SizedBox());
+    final later = Completer<MooviCountry?>();
+    Signorlogin.detectCountry = () => later.future;
+    await pumpLogin(t);
+    await chooseCountry(t, 'Maroc');
+    later.complete(kTogo);
+    await t.pumpAndSettle();
+    expect(dialCode('+212'), findsOneWidget);
+  });
+
   testWidgets('Maroc : 9 chiffres, 10 avec le 0 initial', (t) async {
     await pumpLogin(t);
+    await chooseCountry(t, 'Maroc');
     await t.enterText(phone, '6123456789');
     expect(text(t), '612345678');
 
@@ -86,8 +130,32 @@ void main() {
     }
   });
 
+  testWidgets(
+      'Maroc : 9 chiffres commençant par 0 refusés (numéro gabonais saisi '
+      'avec +212)', (t) async {
+    await pumpLogin(t);
+    await chooseCountry(t, 'Maroc');
+    await t.tap(phone);
+    await t.enterText(phone, '074676741');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await t.pump();
+    expect(
+        find.text(
+            'Le numéro doit comporter 9 chiffres (10 avec le 0 initial).'),
+        findsOneWidget);
+
+    for (final ok in ['0612345678', '612345678']) {
+      await t.enterText(phone, ok);
+      FocusManager.instance.primaryFocus?.unfocus();
+      await t.pump();
+      expect(find.textContaining('Le numéro doit comporter'), findsNothing,
+          reason: ok);
+    }
+  });
+
   testWidgets('champ plein : la frappe en trop est ignorée', (t) async {
     await pumpLogin(t);
+    await chooseCountry(t, 'Maroc');
     await t.enterText(phone, '612345678');
     await t.enterText(phone, '6123456785');
     expect(text(t), '612345678');
@@ -95,6 +163,7 @@ void main() {
 
   testWidgets('numéro collé avec son indicatif', (t) async {
     await pumpLogin(t);
+    await chooseCountry(t, 'Maroc');
     await t.enterText(phone, '+212 6 12 34 56 78');
     expect(text(t), '612345678');
     await t.enterText(phone, '00212612345678');
@@ -103,6 +172,7 @@ void main() {
 
   testWidgets('changer de pays recoupe le numéro déjà saisi', (t) async {
     await pumpLogin(t);
+    await chooseCountry(t, 'Maroc');
     await t.enterText(phone, '0612345678');
     await chooseCountry(t, 'Togo');
     expect(text(t), '06123456');
