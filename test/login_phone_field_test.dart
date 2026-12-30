@@ -8,7 +8,7 @@ import 'package:moovi/theme/moovi_countries.dart';
 
 /// Champ du numéro à l'écran de connexion : pays présélectionné (deviné,
 /// sinon Gabon), longueur du pays choisi, « 0 » national marocain et
-/// gabonais toléré, indicatif collé retiré.
+/// gabonais toléré, indicatif collé retiré, numéro trop long signalé.
 void main() {
   // Pays non deviné (sauf mention contraire) : Gabon.
   setUp(() => Signorlogin.detectCountry = () async => null);
@@ -19,6 +19,8 @@ void main() {
   }
 
   final phone = find.byType(TextField);
+  String tooLong(String country, String dialCode) =>
+      'Ce numéro est trop long pour le $country ($dialCode). Vérifiez le pays.';
   String text(WidgetTester t) => t.widget<TextField>(phone).controller!.text;
 
   Future<void> chooseCountry(WidgetTester t, String name) async {
@@ -67,11 +69,20 @@ void main() {
   testWidgets('Maroc : 9 chiffres, 10 avec le 0 initial', (t) async {
     await pumpLogin(t);
     await chooseCountry(t, 'Maroc');
-    await t.enterText(phone, '6123456789');
-    expect(text(t), '612345678');
+    for (final ok in ['612345678', '0612345678']) {
+      await t.enterText(phone, ok);
+      expect(text(t), ok);
+      expect(find.textContaining('trop long'), findsNothing, reason: ok);
+    }
 
-    await t.enterText(phone, '06123456789');
-    expect(text(t), '0612345678');
+    // Un chiffre de plus : gardé, numéro trop long signalé.
+    for (final typed in ['6123456789', '06123456789']) {
+      await t.enterText(phone, typed);
+      await t.pump();
+      expect(text(t), typed);
+      expect(find.text(tooLong('Maroc', '+212')), findsOneWidget,
+          reason: typed);
+    }
   });
 
   testWidgets('Gabon : 8 chiffres, 9 avec le 0 initial', (t) async {
@@ -79,9 +90,11 @@ void main() {
     await chooseCountry(t, 'Gabon');
     await t.enterText(phone, '74585887');
     expect(text(t), '74585887');
-    // 9 chiffres sans 0 initial : la frappe en trop est ignorée.
+    // 9 chiffres sans 0 initial : gardés, numéro trop long signalé.
     await t.enterText(phone, '745858871');
-    expect(text(t), '74585887');
+    await t.pump();
+    expect(text(t), '745858871');
+    expect(find.text(tooLong('Gabon', '+241')), findsOneWidget);
 
     await t.enterText(phone, '');
     await t.enterText(phone, '074585887');
@@ -153,12 +166,23 @@ void main() {
     }
   });
 
-  testWidgets('champ plein : la frappe en trop est ignorée', (t) async {
-    await pumpLogin(t);
-    await chooseCountry(t, 'Maroc');
-    await t.enterText(phone, '612345678');
-    await t.enterText(phone, '6123456785');
-    expect(text(t), '612345678');
+  testWidgets('chiffres en trop : signalés dès la frappe, jamais coupés',
+      (t) async {
+    await pumpLogin(t); // Gabon proposé
+    // Numéros marocain (06…) et sénégalais (77…) saisis avec +241 : coupés,
+    // ils désigneraient un numéro gabonais existant (+241 66…, +241 77…).
+    for (final typed in ['0661234567', '771234567']) {
+      await t.tap(phone);
+      await t.enterText(phone, typed);
+      await t.pump();
+      expect(text(t), typed);
+      expect(find.text(tooLong('Gabon', '+241')), findsOneWidget,
+          reason: typed);
+    }
+
+    // Au plus 15 chiffres, longueur maximale d'un numéro international.
+    await t.enterText(phone, '1234567890123456789');
+    expect(text(t), '123456789012345');
   });
 
   testWidgets('numéro collé avec son indicatif', (t) async {
@@ -170,17 +194,29 @@ void main() {
     expect(text(t), '612345678');
   });
 
-  testWidgets('changer de pays recoupe le numéro déjà saisi', (t) async {
+  testWidgets('changer de pays garde le numéro déjà saisi', (t) async {
     await pumpLogin(t);
+    // Numéro sénégalais collé avec son indicatif alors que +241 est
+    // proposé : trop long, puis valide une fois le Sénégal choisi.
+    await t.enterText(phone, '+221 77 123 45 67');
+    await t.pump();
+    expect(text(t), '221771234567');
+    expect(find.text(tooLong('Gabon', '+241')), findsOneWidget);
+    await chooseCountry(t, 'Sénégal');
+    expect(text(t), '771234567');
+    expect(find.textContaining('trop long'), findsNothing);
+
+    // Numéro marocain, trop long pour le Togo : gardé et signalé.
     await chooseCountry(t, 'Maroc');
     await t.enterText(phone, '0612345678');
     await chooseCountry(t, 'Togo');
-    expect(text(t), '06123456');
+    expect(text(t), '0612345678');
+    expect(find.text(tooLong('Togo', '+228')), findsOneWidget);
 
     // Togo : 8 chiffres, pas de 0 national toléré.
-    await t.enterText(phone, '');
     await t.enterText(phone, '090123456');
-    expect(text(t), '09012345');
+    await t.pump();
+    expect(find.text(tooLong('Togo', '+228')), findsOneWidget);
   });
 
   testWidgets('seuls les pays Moovi sont proposés', (t) async {

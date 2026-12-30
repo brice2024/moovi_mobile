@@ -141,7 +141,7 @@ class _SignorloginState extends State<Signorlogin> {
   int get _maxDigits =>
       _country.nationalDigits ?? _intlCountryOf(_country)?.maxLength ?? 10;
 
-  /// Limite de saisie du pays choisi (voir [_NationalNumberFormatter]).
+  /// Saisie du numéro pour le pays choisi (voir [_NationalNumberFormatter]).
   _NationalNumberFormatter get _phoneFormatter =>
       _NationalNumberFormatter(country: _country, maxDigits: _maxDigits);
 
@@ -166,15 +166,25 @@ class _SignorloginState extends State<Signorlogin> {
     return n >= _minDigits && n <= _maxDigits;
   }
 
+  /// Plus de chiffres que n'en compte un numéro du pays choisi : souvent le
+  /// numéro d'un autre pays saisi avec le mauvais indicatif (ex. numéro
+  /// marocain 06… avec +241). Coupé, il pourrait désigner un inconnu.
+  bool get _phoneTooLong => _nationalNumber.length > _maxDigits;
+
   bool get _canSubmit =>
       _acceptedTerms &&
       _phoneValid &&
       (!_signUp || _firstNameController.text.trim().isNotEmpty);
 
   String? get _phoneError {
-    if (_phoneFocus.hasFocus || _phoneController.text.isEmpty || _phoneValid) {
-      return null;
+    if (_phoneController.text.isEmpty || _phoneValid) return null;
+    // Trop long : signalé dès la frappe (les 4 pays prennent « le »).
+    if (_phoneTooLong) {
+      return 'Ce numéro est trop long pour le ${_country.name} '
+          '(${_country.dialCode}). Vérifiez le pays.';
     }
+    // Incomplet : signalé seulement en quittant le champ.
+    if (_phoneFocus.hasFocus) return null;
     final expected = _minDigits == _maxDigits
         ? '$_maxDigits chiffres'
         : 'entre $_minDigits et $_maxDigits chiffres';
@@ -212,7 +222,8 @@ class _SignorloginState extends State<Signorlogin> {
     setState(() {
       _countryChosen = true;
       _country = picked;
-      // Un numéro déjà saisi est ramené à la longueur du nouveau pays.
+      // Numéro déjà saisi gardé, sans l'indicatif du nouveau pays s'il y
+      // figure ; trop long pour ce pays, il est signalé.
       _phoneController.value = _phoneFormatter.formatEditUpdate(
           TextEditingValue.empty, _phoneController.value);
     });
@@ -631,13 +642,17 @@ class _SignorloginState extends State<Signorlogin> {
   }
 }
 
-/// Longueur du numéro national (après [FilteringTextInputFormatter.digitsOnly]) :
-/// au plus [maxDigits] chiffres, un de plus seulement si le numéro commence
-/// par le « 0 » national d'un pays qui en a un ([MooviCountry.trunkZero],
-/// retiré à l'envoi). Un numéro collé ou proposé par le clavier avec son
-/// indicatif (+212…, 00212…) est ramené au numéro national.
+/// Numéro national (après [FilteringTextInputFormatter.digitsOnly]). Un
+/// numéro collé ou proposé par le clavier avec l'indicatif du pays choisi
+/// (+212…, 00212…) est ramené au numéro national. Les chiffres au-delà de
+/// la longueur du pays ([maxDigits], un de plus avec le « 0 » national
+/// d'un pays qui en a un) sont gardés : l'écran signale un numéro trop
+/// long au lieu d'envoyer un numéro coupé. Au plus [maxLength] chiffres.
 class _NationalNumberFormatter extends TextInputFormatter {
   _NationalNumberFormatter({required this.country, required this.maxDigits});
+
+  /// Longueur maximale d'un numéro international (E.164).
+  static const int maxLength = 15;
 
   final MooviCountry country;
   final int maxDigits;
@@ -662,12 +677,11 @@ class _NationalNumberFormatter extends TextInputFormatter {
       }
     }
 
-    final limit = _limitOf(value.text);
+    const limit = maxLength;
     if (value.text.length <= limit) return value;
-    // Champ déjà plein : la frappe en trop est ignorée.
-    final old = oldValue.text;
-    if (old.length >= limit && old.length <= _limitOf(old)) return oldValue;
-    // Sinon (collage, changement de pays) : on coupe la fin.
+    // Champ plein (15 chiffres) : la frappe en trop est ignorée.
+    if (oldValue.text.length >= limit) return oldValue;
+    // Sinon (collage) : on coupe la fin.
     final text = value.text.substring(0, limit);
     final selection = value.selection;
     return TextEditingValue(
@@ -677,7 +691,7 @@ class _NationalNumberFormatter extends TextInputFormatter {
               baseOffset: selection.baseOffset.clamp(0, limit),
               extentOffset: selection.extentOffset.clamp(0, limit),
             )
-          : TextSelection.collapsed(offset: limit),
+          : const TextSelection.collapsed(offset: limit),
     );
   }
 }

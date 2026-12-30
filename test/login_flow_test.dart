@@ -356,6 +356,26 @@ void main() {
       expect(find.byType(Otpverification), findsNothing);
     });
 
+    testWidgets(
+        'numéro marocain saisi avec +241 proposé : signalé, aucun code '
+        'envoyé (il partirait chez un inconnu au Gabon)', (t) async {
+      serve({'POST /api/auth/otp/send': () => otpSent()});
+      Signorlogin.detectCountry = () async => null; // Gabon proposé
+      await pumpScreen(t);
+      await t.enterText(find.byType(TextField).last, '0661234567');
+      await t.tap(find.byType(Checkbox));
+      await t.pump();
+      await t.tap(find.text('Recevoir le code par SMS'));
+      await settle(t);
+
+      expect(
+          find.text('Ce numéro est trop long pour le Gabon (+241). '
+              'Vérifiez le pays.'),
+          findsOneWidget);
+      expect(calls, [config]);
+      expect(find.byType(Otpverification), findsNothing);
+    });
+
     /// API dont seuls les codes de parrainage de [valid] sont acceptés.
     http.Response verifyWithReferrals(Set<String> valid) {
       final code = bodies['POST /api/auth/otp/verify']?['referralCode'];
